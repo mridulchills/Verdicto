@@ -1,12 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { Network, Users, CheckCircle2, Loader2, Scale } from 'lucide-react';
-import { listQueries, getQuery, getQueryStatus } from '../lib/apiClient';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
+import { Network, Loader2, Scale, Gavel, ShieldCheck, ShieldAlert, AlertTriangle, ArrowRightLeft, Equal } from 'lucide-react';
+import { listQueries, getQuery, getQueryStatus, getCaseDetails } from '../lib/apiClient';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-/** Pull debate payload out of an agent_trace.
- *  Backend stores it at trace.debate.details (scheduler wraps it) OR trace.debate directly.
- *  Must have debate_rounds with at least one entry to be considered valid. */
+/** Pull the debate payload out of an agent_trace.
+ *  Backend stores it at trace.debate.details (scheduler wraps it) OR trace.debate directly. */
 function extractDebate(trace) {
   if (!trace?.debate) return null;
   const d = trace.debate.details ?? trace.debate;
@@ -14,413 +14,141 @@ function extractDebate(trace) {
   return null;
 }
 
-function pct(val) {
-  return Math.round((val ?? 0.5) * 100) + '%';
+/** True when the run recorded that the debate stage was switched off (fast mode). */
+function debateWasDisabled(trace, listItem) {
+  if (listItem?.debate_enabled === false) return true;
+  const sched = trace?.scheduler?.details;
+  if (sched && sched.debate_enabled === false) return true;
+  return false;
 }
+
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+
+/** A confidence is "real" when the agent returned a number in (0, 1].
+ *  Early recorded runs echoed the prompt's example numbers (0.85 for every
+ *  advocate, 0.75 for every opposing counsel) — those are not real signals. */
+function realConfidences(entries) {
+  const adv = entries.map(e => e.advocate?.confidence);
+  const opp = entries.map(e => e.opposing?.confidence);
+  const valid = v => isNum(v) && v > 0 && v <= 1;
+  const echoed = entries.length > 0
+    && adv.every(v => v === 0.85) && opp.every(v => v === 0.75);
+  return { adv: echoed ? adv.map(() => null) : adv.map(v => (valid(v) ? v : null)),
+           opp: echoed ? opp.map(() => null) : opp.map(v => (valid(v) ? v : null)) };
+}
+
+const pct = v => `${Math.round(v * 100)}%`;
+const mean = xs => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
+
+function humanizeId(id) {
+  return String(id ?? '').replace(/_EN$/, '').replace(/_/g, ' ');
+}
+
+function formatDate(iso) {
+  if (!iso) return null;
+  try {
+    return new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  } catch { return null; }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isRecorded = iso => !!iso && Date.now() - new Date(iso).getTime() > DAY_MS;
+
+const LABEL = { fontSize: '0.7rem', fontWeight: 700, color: 'var(--on-surface-variant)', letterSpacing: '0.06em' };
 
 // ── Sub-components ────────────────────────────────────────────────────────────
 
-function ConfBadge({ value, color }) {
+function ConfBar({ value, color }) {
+  if (!isNum(value)) return null;
   return (
-    <span style={{
-      display: 'inline-block', fontSize: '0.65rem', fontWeight: 700,
-      letterSpacing: '0.05em', padding: '2px 7px', borderRadius: '999px',
-      backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
-      color, border: `1px solid color-mix(in srgb, ${color} 40%, transparent)`,
-    }}>
-      {pct(value)} conf.
-    </span>
-  );
-}
-
-function AdvocateCard({ entry, index }) {
-  return (
-    <div style={{ marginBottom: '1.25rem', paddingBottom: '1.25rem', borderBottom: '1px solid var(--outline-variant-ghost)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--on-surface-variant)', letterSpacing: '0.05em' }}>
-          CASE {index + 1} · {entry.case_id}
-        </span>
-        <ConfBadge value={entry.advocate?.confidence} color="var(--agent-planner)" />
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem' }}>
+      <span style={{ fontSize: '0.6rem', color: 'var(--on-surface-variant)', flexShrink: 0 }}>Self-reported confidence</span>
+      <div style={{ flex: 1, height: '6px', backgroundColor: 'var(--surface-container-highest)', borderRadius: '3px', overflow: 'hidden' }}>
+        <div style={{ width: `${value * 100}%`, height: '100%', backgroundColor: color, borderRadius: '3px', transition: 'width 0.6s ease' }} />
       </div>
-      <p className="body-md" style={{ marginBottom: '0.5rem', lineHeight: 1.6 }}>
-        {entry.advocate?.relevance_argument || 'No argument recorded.'}
-      </p>
-      {entry.advocate?.key_principles?.length > 0 && (
-        <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.25rem', fontSize: '0.8rem', color: 'var(--on-surface-variant)', lineHeight: 1.7 }}>
-          {entry.advocate.key_principles.map((p, i) => <li key={i}>{p}</li>)}
-        </ul>
-      )}
+      <span style={{ fontSize: '0.65rem', color, fontWeight: 700, width: '32px', textAlign: 'right' }}>{pct(value)}</span>
     </div>
   );
 }
 
-function OpposingCard({ entry, index }) {
+function RoleHeader({ icon, label, sub, color }) {
   return (
-    <div style={{ marginBottom: '1.25rem', paddingBottom: '1.25rem', borderBottom: '1px solid var(--outline-variant-ghost)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--on-surface-variant)', letterSpacing: '0.05em' }}>
-          CASE {index + 1} · {entry.case_id}
-        </span>
-        <ConfBadge value={entry.opposing?.confidence} color="var(--agent-debate)" />
-      </div>
-      <p className="body-md" style={{ marginBottom: '0.5rem', lineHeight: 1.6 }}>
-        {entry.opposing?.counterargument || 'No counterargument recorded.'}
-      </p>
-      {entry.opposing?.weaknesses?.length > 0 && (
-        <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.25rem', fontSize: '0.8rem', color: 'var(--error)', lineHeight: 1.7 }}>
-          {entry.opposing.weaknesses.map((w, i) => <li key={i}>{w}</li>)}
-        </ul>
-      )}
-      {entry.opposing?.overruled_by && (
-        <div style={{ marginTop: '0.5rem', fontSize: '0.75rem', color: 'var(--error)', fontStyle: 'italic' }}>
-          Overruled by: {entry.opposing.overruled_by}
-        </div>
-      )}
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+      <span style={{ color, display: 'inline-flex' }}>{icon}</span>
+      <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.05em', color }}>{label}</span>
+      <span style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)' }}>· {sub}</span>
     </div>
   );
 }
 
-// ── Main Component ────────────────────────────────────────────────────────────
-
-const DebateVisualization = () => {
-  const [activeTab, setActiveTab] = useState('round1');
-  const [debateData, setDebateData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [noData, setNoData] = useState(false);
-  const [isLive, setIsLive] = useState(false);
-  const [activeQueryId, setActiveQueryId] = useState(null);
-
-  // ── Initial data fetch ──────────────────────────────────────────────────
-  useEffect(() => {
-    async function fetchData() {
-      try {
-        let debate = null;
-        let qid = null;
-
-        // 1. Check localStorage for an active/in-progress query
-        try {
-          const saved = localStorage.getItem('verdicto_active_query');
-          if (saved) {
-            const active = JSON.parse(saved);
-            qid = active?.query_id;
-            debate = extractDebate(active?.agent_trace);
-            if (qid && active?.status !== 'complete') {
-              setIsLive(true);
-              setActiveQueryId(qid);
-            }
-          }
-        } catch { /* ignore */ }
-
-        // 2. Fall back to most recent completed query
-        if (!debate) {
-          const { queries } = await listQueries({ limit: 10 });
-          const completed = queries?.find(q => q.status === 'complete');
-          if (completed) {
-            const res = await getQuery(completed.query_id);
-            debate = extractDebate(res?.agent_trace);
-          }
-        }
-
-        if (debate) {
-          setDebateData(debate);
-        } else {
-          setNoData(true);
-        }
-      } catch (err) {
-        console.error('DebateVisualization fetch error:', err);
-        setNoData(true);
-      } finally {
-        setLoading(false);
-      }
-    }
-    fetchData();
-  }, []);
-
-  // ── Live polling every 2 s ──────────────────────────────────────────────
-  useEffect(() => {
-    if (!isLive || !activeQueryId) return;
-    const interval = setInterval(async () => {
-      try {
-        const statusRes = await getQueryStatus(activeQueryId);
-        const debate = extractDebate(statusRes?.agent_trace);
-        if (debate) {
-          setDebateData(debate);
-          setNoData(false);
-        }
-        if (statusRes?.status === 'complete' || statusRes?.status === 'failed') {
-          setIsLive(false);
-          clearInterval(interval);
-          // If complete, fetch full result to get final debate data
-          if (statusRes?.status === 'complete') {
-            try {
-              const full = await getQuery(activeQueryId);
-              const fullDebate = extractDebate(full?.agent_trace);
-              if (fullDebate) setDebateData(fullDebate);
-            } catch { /* ignore */ }
-          }
-        }
-      } catch (err) {
-        console.error('Debate poll error:', err);
-      }
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [isLive, activeQueryId]);
-
-  // ── Derived data ────────────────────────────────────────────────────────
-  const advocateRound = debateData?.debate_rounds?.find(r => r.round_number === 1);
-  const synthesisRound = debateData?.debate_rounds?.find(r => r.round_number === 2);
-  const entries = advocateRound?.entries ?? [];
-  const synthesisResult = synthesisRound?.result ?? {};
-  const synthesisText = synthesisResult.rationale || debateData?.consensus_rationale || 'Synthesis not yet available.';
-  const finalRanking = synthesisResult.final_ranking ?? debateData?.final_ranking ?? [];
-  const disputes = synthesisResult.disputes ?? debateData?.disagreement_flags ?? [];
-
-  const avgAdvConf = entries.length
-    ? entries.reduce((s, e) => s + (e.advocate?.confidence ?? 0.5), 0) / entries.length
-    : null;
-  const avgOppConf = entries.length
-    ? entries.reduce((s, e) => s + (e.opposing?.confidence ?? 0.5), 0) / entries.length
-    : null;
-
-  // ── Loading ─────────────────────────────────────────────────────────────
-  if (loading) {
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '1rem' }}>
-        <Loader2 size={36} className="spin-slow" style={{ color: 'var(--agent-debate)' }} />
-        <p className="body-md" style={{ color: 'var(--on-surface-variant)' }}>Loading debate data…</p>
-        <style>{`@keyframes spin-slow{100%{transform:rotate(360deg)}}.spin-slow{animation:spin-slow 1.5s linear infinite}`}</style>
-      </div>
-    );
-  }
-
-  // ── Live but debate not started yet ────────────────────────────────────
-  if (isLive && !debateData) {
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '1rem' }}>
-        <Loader2 size={36} className="spin-slow" style={{ color: 'var(--agent-debate)' }} />
-        <h3 className="newsreader" style={{ fontSize: '1.5rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          Debate agent is running…
-          <LiveBadge />
-        </h3>
-        <p className="body-md" style={{ color: 'var(--on-surface-variant)', textAlign: 'center', maxWidth: '420px' }}>
-          The multi-agent pipeline is deliberating. This typically takes 2–5 minutes with a local LLM. Results will appear automatically.
-        </p>
-        <style>{`@keyframes spin-slow{100%{transform:rotate(360deg)}}.spin-slow{animation:spin-slow 1.5s linear infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.3}}`}</style>
-      </div>
-    );
-  }
-
-  // ── No data ─────────────────────────────────────────────────────────────
-  if (noData || !debateData) {
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '1rem', opacity: 0.65 }}>
-        <Scale size={48} style={{ color: 'var(--agent-scheduler)' }} />
-        <h3 className="newsreader" style={{ fontSize: '1.5rem' }}>No debate data yet</h3>
-        <p className="body-md" style={{ color: 'var(--on-surface-variant)', textAlign: 'center', maxWidth: '400px' }}>
-          Run a legal query first. Once the multi-agent pipeline completes its debate rounds, the results will appear here.
-        </p>
-      </div>
-    );
-  }
-
-  // ── Full render ─────────────────────────────────────────────────────────
+function BulletList({ items, color }) {
+  if (!Array.isArray(items) || items.length === 0) return null;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', height: '100%', position: 'relative' }}>
+    <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.25rem', fontSize: '0.8rem', color, lineHeight: 1.7 }}>
+      {items.map((p, i) => <li key={i}>{p}</li>)}
+    </ul>
+  );
+}
 
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-        <h2 className="newsreader" style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Network size={24} style={{ color: 'var(--agent-scheduler)' }} />
-          Multi-Agent Debate Simulation
-          {isLive && <LiveBadge />}
-        </h2>
-
-        <div style={{ display: 'flex', gap: '0.5rem', backgroundColor: 'var(--surface-container)', padding: '0.5rem', borderRadius: '0.5rem' }}>
-          {[
-            { key: 'round1', label: 'Round I: Claims' },
-            { key: 'round2', label: 'Round II: Rebuttals' },
-            { key: 'round3', label: 'Round III: Synthesis' },
-          ].map(({ key, label }) => (
-            <button key={key}
-              onClick={() => setActiveTab(key)}
-              className={activeTab === key ? 'btn-primary' : 'btn-secondary'}
-              style={{ padding: '0.5rem 1rem', border: 'none', margin: 0 }}
-            >
-              {label}
-            </button>
-          ))}
+function CaseDebateCard({ index, name, caseId, year, entry, advConf, oppConf }) {
+  const adv = entry.advocate;
+  const opp = entry.opposing;
+  return (
+    <div className="insight-card" style={{ padding: 0, overflow: 'hidden' }}>
+      <div style={{ padding: '1rem 1.25rem', backgroundColor: 'var(--surface-container)', borderBottom: '1px solid var(--outline-variant-ghost)' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--secondary)' }}>CASE {index + 1}</span>
+          <span className="newsreader" style={{ fontSize: '1.2rem', color: 'var(--on-surface)' }}>
+            {name}{year ? ` (${year})` : ''}
+          </span>
         </div>
+        <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', marginTop: '2px' }}>{caseId}</div>
       </div>
 
-      {/* Confidence bars — live data from Ollama */}
-      <div className="insight-card" style={{ padding: '1.25rem', backgroundColor: 'var(--surface-container)' }}>
-        <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--on-surface-variant)', marginBottom: '0.75rem', letterSpacing: '0.06em' }}>
-          DEBATE CONFIDENCE — PER CASE (Advocate vs Opposing)
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))' }}>
+        <div style={{ padding: '1.25rem', borderLeft: '4px solid var(--agent-planner)' }}>
+          <RoleHeader icon={<ShieldCheck size={16} />} label="ADVOCATE" sub="argues the case is relevant" color="var(--agent-planner)" />
+          <p className="body-md" style={{ lineHeight: 1.6 }}>
+            {adv?.relevance_argument || <span style={{ color: 'var(--on-surface-variant)', fontStyle: 'italic' }}>No argument recorded.</span>}
+          </p>
+          <BulletList items={adv?.key_principles} color="var(--on-surface-variant)" />
+          <ConfBar value={advConf} color="var(--agent-planner)" />
         </div>
-        {entries.length > 0 ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            {entries.map((entry, i) => {
-              const advConf = (entry.advocate?.confidence ?? 0.5) * 100;
-              const oppConf = (entry.opposing?.confidence ?? 0.5) * 100;
-              const label = entry.case_id?.replace(/_/g, ' ') ?? `Case ${i + 1}`;
-              return (
-                <div key={entry.case_id || i}>
-                  <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', marginBottom: '3px' }}>{label}</div>
-                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '2px' }}>
-                    <span style={{ width: '60px', fontSize: '0.6rem', color: 'var(--agent-planner)', textAlign: 'right', flexShrink: 0 }}>Advocate</span>
-                    <div style={{ flex: 1, height: '8px', backgroundColor: 'var(--surface-container-highest)', borderRadius: '4px', overflow: 'hidden' }}>
-                      <div style={{ width: `${advConf}%`, height: '100%', backgroundColor: 'var(--agent-planner)', borderRadius: '4px', transition: 'width 0.6s ease' }} />
-                    </div>
-                    <span style={{ width: '28px', fontSize: '0.6rem', color: 'var(--agent-planner)' }}>{Math.round(advConf)}%</span>
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                    <span style={{ width: '60px', fontSize: '0.6rem', color: 'var(--agent-debate)', textAlign: 'right', flexShrink: 0 }}>Opposing</span>
-                    <div style={{ flex: 1, height: '8px', backgroundColor: 'var(--surface-container-highest)', borderRadius: '4px', overflow: 'hidden' }}>
-                      <div style={{ width: `${oppConf}%`, height: '100%', backgroundColor: 'var(--agent-debate)', borderRadius: '4px', transition: 'width 0.6s ease' }} />
-                    </div>
-                    <span style={{ width: '28px', fontSize: '0.6rem', color: 'var(--agent-debate)' }}>{Math.round(oppConf)}%</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', opacity: 0.7 }}>Confidence data will appear once debate rounds complete.</p>
-        )}
-      </div>
 
-      {/* Three-column debate cards */}
-      <div style={{ flex: 1, display: 'flex', gap: '1.5rem', minHeight: 0 }}>
-
-        {/* Left — Advocate (A1) */}
-        <div className="insight-card" style={{ flex: 1, display: 'flex', flexDirection: 'column', borderLeft: '4px solid var(--agent-planner)', overflow: 'hidden' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem', paddingBottom: '0.75rem', borderBottom: '1px solid var(--outline-variant-ghost)', flexShrink: 0 }}>
-            <div style={{ width: '36px', height: '36px', borderRadius: '50%', backgroundColor: 'rgba(70,130,180,0.15)', display: 'flex', justifyContent: 'center', alignItems: 'center', color: 'var(--agent-planner)', fontWeight: 'bold', border: '1px solid var(--agent-planner)', fontSize: '0.875rem' }}>A1</div>
-            <div>
-              <div style={{ fontSize: '1rem', fontFamily: 'Newsreader', color: 'var(--on-surface)' }}>Respondent Agent</div>
-              <div style={{ fontSize: '0.7rem', color: 'var(--agent-planner)' }}>
-                Avg confidence: {avgAdvConf !== null ? pct(avgAdvConf) : '—'}
-              </div>
+        <div style={{ padding: '1.25rem', borderLeft: '4px solid var(--agent-debate)', backgroundColor: 'rgba(255,127,80,0.03)' }}>
+          <RoleHeader icon={<ShieldAlert size={16} />} label="OPPOSING COUNSEL" sub="argues against relevance" color="var(--agent-debate)" />
+          <p className="body-md" style={{ lineHeight: 1.6 }}>
+            {opp?.counterargument || <span style={{ color: 'var(--on-surface-variant)', fontStyle: 'italic' }}>No counterargument recorded.</span>}
+          </p>
+          <BulletList items={opp?.weaknesses} color="var(--error)" />
+          {opp?.overruled_by && (
+            <div style={{ marginTop: '0.5rem', fontSize: '0.75rem', color: 'var(--error)', fontStyle: 'italic' }}>
+              Overruled by: {opp.overruled_by}
             </div>
-          </div>
-
-          <div style={{ flex: 1, overflowY: 'auto', paddingRight: '0.5rem' }}>
-            {activeTab === 'round1' && (
-              entries.length === 0
-                ? <p className="body-md" style={{ color: 'var(--on-surface-variant)' }}>No advocate arguments yet.</p>
-                : entries.map((entry, idx) => <AdvocateCard key={entry.case_id || idx} entry={entry} index={idx} />)
-            )}
-            {activeTab === 'round2' && (
-              <div style={{ opacity: 0.6 }}>
-                <p className="body-md" style={{ fontStyle: 'italic', color: 'var(--on-surface-variant)' }}>
-                  Advocate reviews opposing counterarguments and prepares rebuttal. See Round II on the right panel.
-                </p>
-              </div>
-            )}
-            {activeTab === 'round3' && (
-              <div style={{ opacity: 0.7 }}>
-                <p className="body-md"><strong>CONCEDING STANCE:</strong> Agent A1 recalculates jurisprudential hierarchy based on Chief Justice synthesis.</p>
-                {finalRanking.length > 0 && (
-                  <div style={{ marginTop: '1rem' }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginBottom: '0.5rem', letterSpacing: '0.05em' }}>ACCEPTED FINAL RANKING</div>
-                    {finalRanking.map((cid, i) => (
-                      <div key={cid} style={{ fontSize: '0.8rem', color: 'var(--on-surface)', padding: '4px 0', borderBottom: '1px solid var(--outline-variant-ghost)' }}>
-                        <span style={{ color: 'var(--agent-planner)', marginRight: '8px' }}>#{i + 1}</span>{cid.replace(/_/g, ' ')}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Center divider */}
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-          <div style={{ height: '30%', width: '1px', backgroundColor: 'var(--outline-variant-ghost)' }} />
-          <Users size={28} style={{ margin: '0.75rem 0', color: 'var(--agent-debate)' }} />
-          {activeTab === 'round3' && (
-            <CheckCircle2 size={28} style={{ color: 'var(--agent-evaluator)', filter: 'drop-shadow(0 0 8px #98FF98)', margin: '0.5rem 0' }} />
           )}
-          <div style={{ height: '30%', width: '1px', backgroundColor: 'var(--outline-variant-ghost)' }} />
-        </div>
-
-        {/* Right — Opposing (A2) / Synthesis */}
-        <div className="insight-card" style={{ flex: 1, display: 'flex', flexDirection: 'column', borderRight: '4px solid var(--agent-debate)', overflow: 'hidden' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem', paddingBottom: '0.75rem', borderBottom: '1px solid var(--outline-variant-ghost)', flexShrink: 0 }}>
-            <div style={{ width: '36px', height: '36px', borderRadius: '50%', backgroundColor: 'rgba(255,127,80,0.15)', display: 'flex', justifyContent: 'center', alignItems: 'center', color: 'var(--agent-debate)', fontWeight: 'bold', border: '1px solid var(--agent-debate)', fontSize: '0.875rem' }}>A2</div>
-            <div>
-              <div style={{ fontSize: '1rem', fontFamily: 'Newsreader', color: 'var(--on-surface)' }}>Petitioner Agent</div>
-              <div style={{ fontSize: '0.7rem', color: 'var(--agent-debate)' }}>
-                Avg confidence: {avgOppConf !== null ? pct(avgOppConf) : '—'}
-              </div>
-            </div>
-          </div>
-
-          <div style={{ flex: 1, overflowY: 'auto', paddingRight: '0.5rem' }}>
-            {activeTab === 'round1' && (
-              entries.length === 0
-                ? <p className="body-md" style={{ color: 'var(--on-surface-variant)' }}>No opposing arguments yet.</p>
-                : entries.map((entry, idx) => (
-                    <div key={entry.case_id || idx} style={{ marginBottom: '1.25rem', paddingBottom: '1.25rem', borderBottom: '1px solid var(--outline-variant-ghost)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--on-surface-variant)', letterSpacing: '0.05em' }}>
-                          CASE {idx + 1} · {entry.case_id}
-                        </span>
-                        <ConfBadge value={entry.opposing?.confidence} color="var(--agent-debate)" />
-                      </div>
-                      <p className="body-md" style={{ color: 'var(--on-surface-variant)', fontStyle: 'italic', fontSize: '0.8rem' }}>
-                        Awaiting Round II rebuttal — see Rebuttals tab.
-                      </p>
-                    </div>
-                  ))
-            )}
-            {activeTab === 'round2' && (
-              entries.length === 0
-                ? <p className="body-md" style={{ color: 'var(--on-surface-variant)' }}>No rebuttal data yet.</p>
-                : entries.map((entry, idx) => <OpposingCard key={entry.case_id || idx} entry={entry} index={idx} />)
-            )}
-            {activeTab === 'round3' && (
-              <div>
-                <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--on-surface-variant)', letterSpacing: '0.06em', marginBottom: '0.75rem' }}>
-                  CHIEF JUSTICE SYNTHESIS
-                </div>
-                <p className="body-md" style={{ lineHeight: 1.8, marginBottom: '1rem' }}>
-                  {synthesisText}
-                </p>
-                {disputes.length > 0 && (
-                  <div style={{ marginTop: '1rem' }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--error)', fontWeight: 700, marginBottom: '0.5rem', letterSpacing: '0.05em' }}>UNRESOLVED DISPUTES</div>
-                    {disputes.map((d, i) => (
-                      <div key={i} style={{ fontSize: '0.8rem', color: 'var(--error)', padding: '4px 0', borderBottom: '1px solid var(--outline-variant-ghost)' }}>• {d}</div>
-                    ))}
-                  </div>
-                )}
-                {finalRanking.length > 0 && (
-                  <div style={{ marginTop: '1rem' }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--agent-evaluator)', fontWeight: 700, marginBottom: '0.5rem', letterSpacing: '0.05em' }}>CONSENSUS FINAL RANKING</div>
-                    {finalRanking.map((cid, i) => (
-                      <div key={cid} style={{ fontSize: '0.8rem', color: 'var(--on-surface)', padding: '4px 0', borderBottom: '1px solid var(--outline-variant-ghost)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ color: 'var(--agent-evaluator)', fontWeight: 700, minWidth: '20px' }}>#{i + 1}</span>
-                        <span>{cid.replace(/_/g, ' ')}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          <ConfBar value={oppConf} color="var(--agent-debate)" />
         </div>
       </div>
-
-      <style>{`
-        @keyframes spin-slow { 100% { transform: rotate(360deg); } }
-        .spin-slow { animation: spin-slow 1.5s linear infinite; }
-        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-      `}</style>
     </div>
   );
-};
+}
+
+function CenteredMessage({ icon, title, children }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '55vh', gap: '1rem', textAlign: 'center' }}>
+      {icon}
+      <h3 className="newsreader" style={{ fontSize: '1.5rem' }}>{title}</h3>
+      <div className="body-md" style={{ color: 'var(--on-surface-variant)', maxWidth: '460px' }}>{children}</div>
+    </div>
+  );
+}
+
+function Chip({ children, tone }) {
+  const color = tone === 'warn' ? 'var(--secondary)' : 'var(--on-surface-variant)';
+  return (
+    <span className="chip" style={{ backgroundColor: 'rgba(190,198,224,0.08)', color, border: '1px solid rgba(190,198,224,0.2)' }}>{children}</span>
+  );
+}
 
 function LiveBadge() {
   return (
@@ -435,5 +163,336 @@ function LiveBadge() {
     </span>
   );
 }
+
+// ── Main Component ────────────────────────────────────────────────────────────
+
+const DebateVisualization = () => {
+  const location = useLocation();
+  const [runs, setRuns] = useState([]);                // recent runs for the picker
+  const [selectedId, setSelectedId] = useState(null);
+  const [run, setRun] = useState(null);                // { status, trace, results, processing_time_ms }
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [isLive, setIsLive] = useState(false);
+  const [lookedUp, setLookedUp] = useState({});          // case_id -> { title, year } from /cases/{id}
+
+  const loadRun = useCallback(async (qid) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await getQuery(qid);
+      setRun({
+        status: res?.status ?? 'complete',
+        trace: res?.agent_trace ?? null,
+        results: Array.isArray(res?.results) ? res.results : [],
+        processing_time_ms: res?.processing_time_ms ?? null,
+      });
+    } catch (err) {
+      setRun(null);
+      setError(err.message || 'Could not load this run.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // ── Pick the initial run ────────────────────────────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let list = [];
+      try {
+        const data = await listQueries({ limit: 200 });
+        list = data?.queries ?? [];
+      } catch (err) {
+        if (!cancelled) { setError(err.message); setLoading(false); }
+        return;
+      }
+      if (cancelled) return;
+      setRuns(list);
+
+      // 1. Explicit navigation (e.g. from Past Cases)
+      const fromNav = location.state?.queryId;
+      // 2. A run still in progress from the New Case flow
+      let activeId = null;
+      try {
+        const saved = JSON.parse(localStorage.getItem('verdicto_active_query') || 'null');
+        if (saved?.query_id && saved.status !== 'complete' && saved.status !== 'failed') activeId = saved.query_id;
+      } catch { /* ignore */ }
+      // 3. Latest completed run, preferring one known to have a debate
+      const completed = list.filter(q => q.status === 'complete');
+      let latest = completed.find(q => q.debate_enabled !== false) ?? completed[0];
+      if (!fromNav && !activeId) {
+        // Older rows do not say whether they have a debate; look at a few until one does.
+        for (const q of completed.filter(c => c.debate_enabled !== false).slice(0, 6)) {
+          try {
+            const res = await getQuery(q.query_id);
+            if (extractDebate(res?.agent_trace)) { latest = q; break; }
+          } catch { /* try the next one */ }
+          if (cancelled) return;
+        }
+      }
+
+      const qid = fromNav || activeId || latest?.query_id || null;
+      if (!qid) { setLoading(false); return; }
+      setSelectedId(qid);
+      if (!fromNav && activeId) setIsLive(true);
+    })();
+    return () => { cancelled = true; };
+  }, [location.state]);
+
+  // ── Load whenever the selection changes ─────────────────────────────────
+  useEffect(() => {
+    if (selectedId) loadRun(selectedId);
+  }, [selectedId, loadRun]);
+
+  // ── Live polling while the selected run is still processing ─────────────
+  useEffect(() => {
+    if (!isLive || !selectedId) return;
+    const interval = setInterval(async () => {
+      try {
+        const st = await getQueryStatus(selectedId);
+        if (st?.status === 'complete' || st?.status === 'failed') {
+          setIsLive(false);
+          await loadRun(selectedId);
+          try { listQueries({ limit: 200 }).then(d => setRuns(d?.queries ?? [])); } catch { /* ignore */ }
+        } else if (st?.agent_trace) {
+          setRun(prev => ({ ...(prev ?? { results: [] }), status: st.status, trace: st.agent_trace }));
+        }
+      } catch (err) {
+        console.error('Debate poll error:', err);
+      }
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [isLive, selectedId, loadRun]);
+
+  // ── Derived data ────────────────────────────────────────────────────────
+  const listItem = useMemo(() => runs.find(q => q.query_id === selectedId) ?? null, [runs, selectedId]);
+  const debate = useMemo(() => extractDebate(run?.trace), [run]);
+  const disabled = !debate && debateWasDisabled(run?.trace, listItem);
+
+  const titleFor = useMemo(() => {
+    const byId = new Map((run?.results ?? []).map(r => [r.case_id, r]));
+    return (caseId, entryTitle) => {
+      const row = byId.get(caseId);
+      const extra = lookedUp[caseId];
+      return {
+        name: entryTitle || row?.title || extra?.title || humanizeId(caseId),
+        year: row?.year ?? extra?.year ?? null,
+      };
+    };
+  }, [run, lookedUp]);
+
+  const round1 = debate?.debate_rounds?.find(r => r.round_number === 1);
+  const round2 = debate?.debate_rounds?.find(r => r.type === 'synthesis' || r.round_number === 2);
+  const entries = useMemo(() => round1?.entries ?? [], [round1]);
+  const synthesis = useMemo(() => round2?.result ?? {}, [round2]);
+  const rationale = synthesis.rationale || debate?.consensus_rationale || '';
+  const finalRanking = useMemo(() => synthesis.final_ranking ?? debate?.final_ranking ?? [], [synthesis, debate]);
+  const disputes = synthesis.disputes ?? debate?.disagreement_flags ?? [];
+  const confs = useMemo(() => realConfidences(entries), [entries]);
+  const avgAdv = mean(confs.adv.filter(isNum));
+  const avgOpp = mean(confs.opp.filter(isNum));
+
+  const inputOrder = entries.map(e => e.case_id);
+  const reordered = finalRanking.length > 0 && finalRanking.some((cid, i) => inputOrder[i] !== cid);
+
+  let queryText = listItem?.query_text ?? '';
+  if (!queryText && isLive) {
+    try { queryText = localStorage.getItem('verdicto_active_query_text') || ''; } catch { /* ignore */ }
+  }
+  const recorded = isRecorded(listItem?.created_at);
+
+  // Debated cases that are not in the returned result rows: ask the case API for their names.
+  const unresolvedKey = useMemo(() => {
+    const known = new Set((run?.results ?? []).filter(r => r.title).map(r => r.case_id));
+    const ids = [...entries, ...finalRanking.map(cid => ({ case_id: cid }))]
+      .filter(e => e.case_id && !e.title && !known.has(e.case_id));
+    return [...new Set(ids.map(e => e.case_id))].join('|');
+  }, [run, entries, finalRanking]);
+
+  useEffect(() => {
+    if (!unresolvedKey) return;
+    let cancelled = false;
+    unresolvedKey.split('|').forEach(async (cid) => {
+      try {
+        const c = await getCaseDetails(cid);
+        const name = c?.petitioner && c?.respondent ? `${c.petitioner} versus ${c.respondent}` : c?.title;
+        if (!cancelled && name) setLookedUp(prev => ({ ...prev, [cid]: { title: name, year: c.year ? Number(c.year) : null } }));
+      } catch { /* keep the readable id */ }
+    });
+    return () => { cancelled = true; };
+  }, [unresolvedKey]);
+
+  // ── Render states ───────────────────────────────────────────────────────
+  const keyframes = <style>{`@keyframes spin-slow{100%{transform:rotate(360deg)}}.spin-slow{animation:spin-slow 1.5s linear infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.3}}`}</style>;
+
+  if (loading && !run) {
+    return (
+      <CenteredMessage icon={<Loader2 size={36} className="spin-slow" style={{ color: 'var(--agent-debate)' }} />} title="Loading debate…">
+        Fetching the recorded debate for this run.{keyframes}
+      </CenteredMessage>
+    );
+  }
+
+  const header = (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+        <h2 className="newsreader" style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <Network size={24} style={{ color: 'var(--agent-scheduler)' }} />
+          Debate Explorer
+          {isLive && <LiveBadge />}
+        </h2>
+        {runs.length > 0 && (
+          <select
+            value={selectedId ?? ''}
+            onChange={e => { setIsLive(false); setSelectedId(e.target.value); }}
+            aria-label="Choose a run"
+            style={{ maxWidth: '420px', padding: '0.5rem 0.75rem', backgroundColor: 'var(--surface-container-lowest)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant-ghost)', borderRadius: '4px' }}
+          >
+            {!runs.some(q => q.query_id === selectedId) && selectedId && <option value={selectedId}>Current run</option>}
+            {runs.map(q => (
+              <option key={q.query_id} value={q.query_id}>
+                {(formatDate(q.created_at) ?? '')} — {q.query_text.length > 60 ? `${q.query_text.slice(0, 60)}…` : q.query_text}
+                {q.status !== 'complete' ? ` [${q.status}]` : ''}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {queryText && (
+        <div>
+          <div style={LABEL}>QUERY</div>
+          <p className="body-md" style={{ marginTop: '2px', lineHeight: 1.5 }}>{queryText}</p>
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        {recorded && <Chip tone="warn">Recorded run · {formatDate(listItem.created_at)}</Chip>}
+        {!recorded && listItem?.created_at && <Chip>{formatDate(listItem.created_at)}</Chip>}
+        {isNum(run?.processing_time_ms) && <Chip>{(run.processing_time_ms / 1000).toFixed(1)} s total</Chip>}
+        {debate && <Chip>{entries.length} case{entries.length === 1 ? '' : 's'} debated</Chip>}
+      </div>
+    </div>
+  );
+
+  const shell = (body) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+      {header}
+      {body}
+      {keyframes}
+    </div>
+  );
+
+  if (error) {
+    return shell(
+      <CenteredMessage icon={<AlertTriangle size={44} style={{ color: 'var(--error)' }} />} title="Could not load this run">
+        {error}
+      </CenteredMessage>
+    );
+  }
+
+  if (!selectedId) {
+    return shell(
+      <CenteredMessage icon={<Scale size={48} style={{ color: 'var(--agent-scheduler)', opacity: 0.7 }} />} title="No runs yet">
+        Run a legal query first. Once the pipeline finishes its debate, the arguments appear here.
+      </CenteredMessage>
+    );
+  }
+
+  if (!debate && (isLive || run?.status === 'processing')) {
+    return shell(
+      <CenteredMessage icon={<Loader2 size={36} className="spin-slow" style={{ color: 'var(--agent-debate)' }} />} title="Debate in progress…">
+        The advocate and opposing counsel agents are arguing the top precedents. The arguments appear here as soon as the debate stage finishes.
+      </CenteredMessage>
+    );
+  }
+
+  if (run?.status === 'failed') {
+    return shell(
+      <CenteredMessage icon={<AlertTriangle size={44} style={{ color: 'var(--error)' }} />} title="This run failed">
+        The analysis did not complete, so there is no debate to show. Pick another run above.
+      </CenteredMessage>
+    );
+  }
+
+  if (!debate) {
+    return shell(
+      <CenteredMessage icon={<Scale size={48} style={{ color: 'var(--agent-scheduler)', opacity: 0.7 }} />}
+        title={disabled ? 'Debate was skipped for this run' : 'No debate recorded for this run'}>
+        {disabled
+          ? 'This run was made in fast mode with the debate stage turned off, so there are no advocate or opposing-counsel arguments. Ranking comes from retrieval and precedent weighting alone. Pick another run above, or start a full analysis to see the debate.'
+          : 'This run has no debate output stored. Pick another run above, or start a full analysis to see the debate.'}
+      </CenteredMessage>
+    );
+  }
+
+  // ── Full render ─────────────────────────────────────────────────────────
+  return shell(
+    <>
+      {(isNum(avgAdv) || isNum(avgOpp)) && (
+        <div className="insight-card" style={{ padding: '1rem 1.25rem', backgroundColor: 'var(--surface-container)', display: 'flex', flexDirection: 'row', justifyContent: 'flex-start', gap: '2rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <div style={LABEL}>SELF-REPORTED CONFIDENCE (AVERAGE)</div>
+          {isNum(avgAdv) && <span style={{ fontSize: '0.85rem', color: 'var(--agent-planner)' }}>Advocate <strong>{pct(avgAdv)}</strong></span>}
+          {isNum(avgOpp) && <span style={{ fontSize: '0.85rem', color: 'var(--agent-debate)' }}>Opposing counsel <strong>{pct(avgOpp)}</strong></span>}
+          <span style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)' }}>Numbers the language model attached to its own arguments, not calibrated probabilities.</span>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        {entries.map((entry, i) => {
+          const t = titleFor(entry.case_id, entry.title);
+          return (
+            <CaseDebateCard key={entry.case_id || i} index={i} name={t.name} year={t.year}
+              caseId={entry.case_id} entry={entry} advConf={confs.adv[i]} oppConf={confs.opp[i]} />
+          );
+        })}
+      </div>
+
+      <div className="insight-card" style={{ padding: '1.25rem', borderLeft: '4px solid var(--agent-evaluator)' }}>
+        <RoleHeader icon={<Gavel size={16} />} label="JUDGE'S SYNTHESIS" sub="weighs both sides and ranks the debated cases" color="var(--agent-evaluator)" />
+        {rationale
+          ? <p className="body-md" style={{ lineHeight: 1.7, marginBottom: '1rem' }}>{rationale}</p>
+          : <p className="body-md" style={{ color: 'var(--on-surface-variant)', fontStyle: 'italic', marginBottom: '1rem' }}>The judge returned no written rationale.</p>}
+
+        {finalRanking.length > 0 ? (
+          <div>
+            <div style={{ ...LABEL, display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.5rem' }}>
+              CONSENSUS RANKING
+              <span style={{ fontWeight: 400, letterSpacing: 0, display: 'inline-flex', alignItems: 'center', gap: '4px', color: reordered ? 'var(--secondary)' : 'var(--on-surface-variant)' }}>
+                {reordered ? <><ArrowRightLeft size={12} /> judge changed the order</> : <><Equal size={12} /> judge kept the retrieval order</>}
+              </span>
+            </div>
+            {finalRanking.map((cid, i) => {
+              const entry = entries.find(e => e.case_id === cid);
+              const t = titleFor(cid, entry?.title);
+              const was = inputOrder.indexOf(cid);
+              return (
+                <div key={cid} style={{ fontSize: '0.85rem', color: 'var(--on-surface)', padding: '6px 0', borderBottom: '1px solid var(--outline-variant-ghost)', display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span style={{ color: 'var(--agent-evaluator)', fontWeight: 700, minWidth: '24px' }}>#{i + 1}</span>
+                  <span style={{ flex: 1 }}>{t.name}{t.year ? ` (${t.year})` : ''}</span>
+                  {was >= 0 && was !== i && (
+                    <span style={{ fontSize: '0.7rem', color: 'var(--secondary)' }}>was #{was + 1}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="body-md" style={{ color: 'var(--on-surface-variant)', fontStyle: 'italic' }}>
+            The judge's ranking could not be read from the model output, so the retrieval order was kept.
+          </p>
+        )}
+
+        {disputes.length > 0 && (
+          <div style={{ marginTop: '1rem' }}>
+            <div style={{ ...LABEL, color: 'var(--error)', marginBottom: '0.5rem' }}>UNRESOLVED DISPUTES</div>
+            {disputes.map((d, i) => (
+              <div key={i} style={{ fontSize: '0.8rem', color: 'var(--error)', padding: '4px 0', borderBottom: '1px solid var(--outline-variant-ghost)' }}>• {typeof d === 'string' ? d : JSON.stringify(d)}</div>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+};
 
 export default DebateVisualization;
