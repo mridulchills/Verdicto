@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Microscope, Zap, Scale, Loader2, Play } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { queryLegalCases, getQueryStatus, getQuery } from '../lib/apiClient';
+import { formatConfidence, formatSeconds, pct } from '../components/results/format';
 
 const SAMPLE =
   'Can a company that never signed the arbitration agreement be joined to the arbitration because it belongs to the same corporate group as the signatory?';
@@ -96,13 +98,13 @@ const ExperimentMode = () => {
               <div>
                 <div style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>PIPELINE TIME</div>
                 <div style={{ fontSize: '1.5rem', fontFamily: 'monospace', fontWeight: 700 }}>
-                  {typeof procMs(mode.key) === 'number' ? `${(procMs(mode.key) / 1000).toFixed(1)} s` : `${(run.wallMs / 1000).toFixed(1)} s`}
+                  {formatSeconds(typeof procMs(mode.key) === 'number' ? procMs(mode.key) : run.wallMs)}
                 </div>
               </div>
               <div>
                 <div style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>CONFIDENCE</div>
                 <div style={{ fontSize: '1.5rem', fontFamily: 'monospace', fontWeight: 700 }}>
-                  {confidenceOf(run.result) !== null ? `${Math.round(confidenceOf(run.result) * 100)}%` : '—'}
+                  {formatConfidence(confidenceOf(run.result))}
                 </div>
               </div>
             </div>
@@ -112,12 +114,13 @@ const ExperimentMode = () => {
                 return (
                   <li key={r.case_id} style={{ fontSize: '0.85rem' }}>
                     <span style={{ color: shared ? 'var(--on-surface)' : 'var(--secondary)' }}>{r.title}</span>
-                    <span style={{ color: 'var(--on-surface-variant)', fontSize: '0.75rem' }}> · {r.year} · {typeof r.final_score === 'number' ? r.final_score.toFixed(3) : '—'}</span>
+                    <span style={{ color: 'var(--on-surface-variant)', fontSize: '0.75rem' }}> · {r.year} · {pct(r.final_score, 1)}</span>
                     {bothDone && !shared && <span className="chip" style={{ marginLeft: '6px', fontSize: '0.6rem', whiteSpace: 'nowrap' }}>only here</span>}
                   </li>
                 );
               })}
             </ol>
+            {run.result.query_id && <Link to={`/results/${run.result.query_id}`} style={{ fontSize: '0.8rem', color: 'var(--primary)' }}>Open the full results</Link>}
           </>
         )}
       </div>
@@ -150,7 +153,7 @@ const ExperimentMode = () => {
             {running ? <Loader2 size={16} className="exp-spin" /> : <Play size={16} />} {running ? 'Running both modes…' : 'Run both modes'}
           </button>
           <button className="icon-btn" onClick={() => setQueryText(SAMPLE)} disabled={running}>Use a sample question</button>
-          <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>The modes run one after the other because they share one local model. Total time depends on machine load; allow one to two minutes.</span>
+          <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>The modes run one after the other because they share one local model. Total time depends on machine load; allow about a minute.</span>
         </div>
       </div>
 
@@ -159,7 +162,7 @@ const ExperimentMode = () => {
           <strong>Result.</strong>{' '}
           {overlap} of the top {TOP_N} precedents are the same in both modes{sameOrder ? ', in the same order' : overlap === TOP_N ? ', but in a different order' : ''}.{' '}
           {typeof procMs('fast') === 'number' && typeof procMs('full') === 'number' && procMs('fast') > 0
-            ? `The fast run took ${(procMs('fast') / 1000).toFixed(1)} s and the full run ${(procMs('full') / 1000).toFixed(1)} s (${(procMs('full') / procMs('fast')).toFixed(1)}× longer).`
+            ? `The fast run took ${formatSeconds(procMs('fast'))} and the full run ${formatSeconds(procMs('full'))} (${(procMs('full') / procMs('fast')).toFixed(1)}× longer).`
             : ''}
         </div>
       )}

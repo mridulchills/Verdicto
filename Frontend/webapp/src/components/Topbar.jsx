@@ -2,11 +2,18 @@ import React, { useState, useEffect } from 'react';
 import { Search } from 'lucide-react';
 import { getSystemStats } from '../lib/apiClient';
 
-const Topbar = () => {
+const Topbar = ({ onSearch }) => {
   const [stats, setStats] = useState(null);
+  const [offline, setOffline] = useState(false);
 
   useEffect(() => {
-    getSystemStats().then(setStats).catch(() => {});
+    let alive = true;
+    const load = () => getSystemStats()
+      .then((s) => { if (alive) { setStats(s); setOffline(false); } })
+      .catch(() => { if (alive) setOffline(true); });
+    load();
+    const t = setInterval(load, 15000);
+    return () => { alive = false; clearInterval(t); };
   }, []);
 
   return (
@@ -19,7 +26,11 @@ const Topbar = () => {
           <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--on-surface-variant)' }} />
           <input 
             className="docket-input" 
-            placeholder="Search cases, precedents, or logs..." 
+            readOnly
+            aria-label="Open the command palette"
+            placeholder="Jump to a page or past run…  ⌘K"
+            onClick={onSearch}
+            onFocus={onSearch}
             style={{ 
                paddingLeft: '2.5rem', 
                paddingRight: '1rem', 
@@ -27,7 +38,8 @@ const Topbar = () => {
                backgroundColor: 'var(--surface-container-lowest)', 
                border: '1px solid var(--outline-variant-ghost)', 
                borderRadius: '4px',
-               fontSize: '0.875rem'
+               fontSize: '0.875rem',
+               cursor: 'pointer'
             }}
           />
         </div>
@@ -40,16 +52,16 @@ const Topbar = () => {
         </div>
         
         <div style={{ display: 'flex', gap: '1rem' }}>
-          <div className="chip status-chip running">
-            <span className="dot"></span> {stats ? 'ONLINE' : 'CONNECTING'}
+          <div className="chip status-chip running" style={offline ? { color: 'var(--error)' } : undefined}>
+            <span className="dot"></span> {offline ? 'OFFLINE' : (stats ? 'ONLINE' : 'CONNECTING')}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             <span style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>CASES</span>
-            <span style={{ fontSize: '0.875rem', fontWeight: 700, fontFamily: 'monospace' }}>{stats?.total_cases ?? '—'}</span>
+            <span style={{ fontSize: '0.875rem', fontWeight: 700, fontFamily: 'monospace' }}>{typeof stats?.total_cases === 'number' ? stats.total_cases.toLocaleString() : '—'}</span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             <span style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>VECTORS</span>
-            <span style={{ fontSize: '0.875rem', fontWeight: 700, fontFamily: 'monospace', color: 'var(--secondary)' }}>{stats?.faiss_index_size ?? '—'}</span>
+            <span style={{ fontSize: '0.875rem', fontWeight: 700, fontFamily: 'monospace', color: 'var(--secondary)' }}>{typeof stats?.faiss_index_size === 'number' ? stats.faiss_index_size.toLocaleString() : '—'}</span>
           </div>
         </div>
       </div>

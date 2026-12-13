@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { HardDrive, Activity, Briefcase, Cpu, Clock, Info } from 'lucide-react';
 import { getSystemStats, listQueries } from '../lib/apiClient';
+import { formatSeconds, formatWhen } from '../components/results/format';
 
 const Stat = ({ icon, label, value, color }) => (
   <div className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container-low)', padding: '1.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
@@ -53,7 +54,7 @@ const Profile = () => {
       <div style={{ display: 'flex', gap: '1rem' }}>
         <Stat icon={<Activity size={24} style={{ color: 'var(--primary)' }} />} label="RUNS RECORDED" value={n(runs?.total ?? stats?.total_queries)} color="var(--secondary)" />
         <Stat icon={<Briefcase size={24} style={{ color: 'var(--tertiary)' }} />} label="CASES IN CORPUS" value={n(stats?.total_cases)} />
-        <Stat icon={<Clock size={24} style={{ color: 'var(--primary)' }} />} label="LAST RUN" value={lastRun ? new Date(lastRun).toLocaleDateString() : '—'} />
+        <Stat icon={<Clock size={24} style={{ color: 'var(--primary)' }} />} label="LAST RUN" value={formatWhen(lastRun)?.split(',')[0] || '—'} />
       </div>
 
       <div style={{ display: 'flex', gap: '1.5rem' }}>
@@ -67,10 +68,12 @@ const Profile = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
               {recent.map((q) => (
                 <div key={q.query_id} style={{ borderBottom: '1px solid var(--outline-variant-ghost)', paddingBottom: '0.75rem' }}>
-                  <div style={{ fontSize: '0.875rem' }}>{(q.query_text || '').slice(0, 110)}{(q.query_text || '').length > 110 ? '…' : ''}</div>
+                  {q.status === 'complete'
+                    ? <Link to={`/results/${q.query_id}`} style={{ fontSize: '0.875rem', color: 'var(--on-surface)', textDecoration: 'none' }}>{(q.query_text || '').slice(0, 110)}{(q.query_text || '').length > 110 ? '…' : ''}</Link>
+                    : <div style={{ fontSize: '0.875rem' }}>{(q.query_text || '').slice(0, 110)}{(q.query_text || '').length > 110 ? '…' : ''}</div>}
                   <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '2px' }}>
-                    {q.created_at ? new Date(q.created_at).toLocaleString() : ''}
-                    {typeof q.processing_time_ms === 'number' ? ` · ${(q.processing_time_ms / 1000).toFixed(1)} s` : ''}
+                    {formatWhen(q.created_at) || ''}
+                    {formatSeconds(q.processing_time_ms) ? ` · ${formatSeconds(q.processing_time_ms)}` : ''}
                     {q.status && q.status !== 'complete' ? ` · ${q.status}` : ''}
                   </div>
                 </div>
@@ -95,7 +98,7 @@ const Profile = () => {
             </div>
             <div>
               <div style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>MEDIAN RUN TIME</div>
-              <div style={{ fontSize: '0.875rem' }}>{typeof runs?.median_ms === 'number' ? `${(runs.median_ms / 1000).toFixed(1)} s` : 'Not available yet'}</div>
+              <div style={{ fontSize: '0.875rem' }}>{formatSeconds(runs?.median_ms) || 'Not available yet'}</div>
             </div>
           </div>
         </div>

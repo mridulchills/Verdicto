@@ -13,6 +13,8 @@ const NAV_ENTRIES = [
   { label: 'Debate Explorer', to: '/debate', icon: MessageSquare, color: 'var(--agent-debate)' },
   { label: 'Past Cases', to: '/past-cases', icon: FolderArchive, color: 'var(--tertiary)' },
   { label: 'System Observability', to: '/system', icon: Cpu, color: 'var(--agent-scheduler)' },
+  { label: 'Compare Modes', to: '/experiments', icon: Cpu, color: 'var(--agent-scheduler)' },
+  { label: 'Local Workspace', to: '/profile', icon: FileText, color: 'var(--tertiary)' },
 ];
 
 const truncate = (t, n = 90) => (t && t.length > n ? `${t.slice(0, n - 1)}…` : t);
@@ -43,7 +45,7 @@ const PaletteBody = ({ onClose }) => {
         <input
           autoFocus
           className="cmd-k-input"
-          placeholder="Go to a page or open a recent analysis..."
+          placeholder="Go to a page or open a recent analysis…"
           value={filter}
           onChange={e => setFilter(e.target.value)}
         />
@@ -64,7 +66,7 @@ const PaletteBody = ({ onClose }) => {
           )}
           {recentItems.map(q => (
             <div key={q.query_id} className="cmd-k-item" title={q.query_text}
-              onClick={() => { navigate('/results', { state: { queryId: q.query_id } }); onClose(); }}>
+              onClick={() => { navigate(`/results/${q.query_id}`); onClose(); }}>
               <Clock size={16} style={{ color: 'var(--agent-weighting)', flexShrink: 0 }}/> {truncate(q.query_text)}
             </div>
           ))}
@@ -94,7 +96,7 @@ const Layout = () => {
     <div className="app-layout" style={{ display: 'flex', minHeight: '100vh', backgroundColor: 'var(--background)' }}>
       <Sidebar />
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100vh' }}>
-        <Topbar />
+        <Topbar onSearch={() => setCmdKAux(true)} />
         <main style={{ flex: 1, overflowY: 'auto', padding: '2rem 3rem' }}>
           <Outlet />
         </main>

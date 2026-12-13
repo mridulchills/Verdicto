@@ -18,6 +18,12 @@ export function formatWhen(iso) {
   return d.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+/** Pipeline confidence is always a 0-1 decimal with two places (0.72), the same scale as its 0.85 threshold. Scores and relevance are percentages. */
+export const formatConfidence = (v) => (isNum(v) ? v.toFixed(2) : '—');
+
+/** Quoted run-time estimates, one source for New Case and Progress. */
+export const RUN_ESTIMATE = { full: 'about 25 s', fast: 'about 5 s' };
+
 export function formatSeconds(ms) {
   if (!isNum(ms)) return null;
   return ms >= 10000 ? `${Math.round(ms / 1000)} s` : `${(ms / 1000).toFixed(1)} s`;

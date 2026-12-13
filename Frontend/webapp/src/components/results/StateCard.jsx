@@ -14,7 +14,7 @@ const StateCard = ({ kind = 'empty', title, message, actions = [] }) => {
       {actions.length > 0 && (
         <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
           {actions.map((a) => (
-            <Link key={a.to} to={a.to} className={a.primary ? 'btn-primary' : 'btn-secondary'} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', padding: '0.75rem 1.5rem', fontSize: '0.9rem' }}>
+            <Link key={a.to} to={a.to} className={a.primary ? 'btn-primary' : 'btn-secondary'} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', margin: 0, minHeight: '2.75rem', padding: '0 1.5rem', fontSize: '0.9rem' }}>
               {a.label}
             </Link>
           ))}
