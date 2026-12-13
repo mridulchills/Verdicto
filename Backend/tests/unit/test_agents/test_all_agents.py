@@ -14,18 +14,19 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_query_planner_basic():
-    """Test query planner returns structured output."""
+    """Query planner parses the model's JSON into structured output.
+
+    The LLM client is patched where the agent looks it up (app.agents.query_planner),
+    so no real model is called. The planner's prompt asks for no self-reported
+    confidence, so the field is the neutral default rather than a model's number.
+    """
     mock_response = json.dumps({
         "legal_domain": "constitutional",
-        "extracted_issues": ["Right to privacy under Article 21"],
-        "extracted_facts": "Petitioner challenges surveillance",
-        "target_outcome": "Declaration of right",
-        "temporal_hint": "recent",
-        "reformulated_queries": ["privacy fundamental right Article 21"],
-        "confidence": 0.85,
+        "extracted_issues": ["Right to privacy under Article 21", "b", "c", "dropped"],
+        "reformulated_queries": ["privacy fundamental right Article 21", "q2", "dropped"],
     })
 
-    with patch("app.core.gemini_client.get_gemini_client") as mock_client_fn:
+    with patch("app.agents.query_planner.get_gemini_client") as mock_client_fn:
         mock_client = MagicMock()
         mock_client.generate_text = AsyncMock(return_value=mock_response)
         mock_client_fn.return_value = mock_client
@@ -38,8 +39,10 @@ async def test_query_planner_basic():
         })
 
         assert result["legal_domain"] == "constitutional"
-        assert len(result["extracted_issues"]) > 0
-        assert result["confidence"] == 0.85
+        assert result["extracted_issues"][0] == "Right to privacy under Article 21"
+        assert len(result["extracted_issues"]) == 3          # capped at 3
+        assert len(result["reformulated_queries"]) == 2      # capped at 2
+        assert result["confidence"] == 0.5                   # neutral default
         mock_client.generate_text.assert_called_once()
 
 

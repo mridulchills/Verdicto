@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     # ── Agent Configuration ───────────────────────────────────────────────
     debate_max_rounds: int = 3
     scheduler_max_iterations: int = 5
+    # Soft wall-clock budget for one query. A re-plan or re-debate (the only remedies that
+    # call the LLM) is skipped when its last measured cost would push the run past this.
+    scheduler_time_budget_s: float = 40.0
     confidence_threshold: float = 0.85
 
     # ── Gemini Models & Rate Limits ───────────────────────────────────────

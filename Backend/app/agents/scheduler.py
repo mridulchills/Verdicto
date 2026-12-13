@@ -169,13 +169,17 @@ def confidence_from_trace(trace: dict[str, Any] | None) -> dict[str, Any] | None
 
 
 def _diagnose(eval_result: dict[str, Any], tried: set[str],
-              debate_enabled: bool) -> tuple[str | None, str]:
+              debate_enabled: bool,
+              unaffordable: frozenset[str] = frozenset()) -> tuple[str | None, str]:
     """Pick the one agent most likely to raise confidence. Returns (action, reason).
 
     Chooses by *headroom* — weight x (1 - value) — not by raw value, because a weak
     signal carrying little weight is worth less than a middling one carrying a lot.
     Signals the evaluator could not measure are skipped: there is no evidence they are
     deficient, so re-running their owner would be guesswork.
+
+    Actions in `unaffordable` (LLM-calling remedies that would blow the time budget)
+    are skipped the same way as tried ones.
 
     An action is only ever attempted once per query. If a remedy did not help, the next
     pass moves to the next-best one rather than repeating a known no-op.
@@ -190,7 +194,7 @@ def _diagnose(eval_result: dict[str, Any], tried: set[str],
 
     for signal, gap in sorted(headroom.items(), key=lambda kv: kv[1], reverse=True):
         action = _SIGNAL_OWNER[signal]
-        if action in tried:
+        if action in tried or action in unaffordable:
             continue
         if action == "redebate" and not debate_enabled:
             continue
@@ -557,7 +561,19 @@ class SchedulerAgent(BaseAgent):
                 # Diagnose which single agent to re-run next.
                 if action != "initial":
                     tried_actions.add(action)
-                action, reason = _diagnose(eval_result, tried_actions, enable_debate)
+                # LLM-calling remedies (replan ~1 call, redebate ~7 calls) are only worth
+                # starting if they can finish inside the time budget. The no-LLM remedies
+                # (reweight, rewiden) cost well under a second and are never blocked.
+                elapsed_s = time.monotonic() - pipeline_start
+                budget_s = settings.scheduler_time_budget_s
+                unaffordable = frozenset(
+                    name for name, cost_ms in (
+                        ("replan", planner_ms),
+                        ("redebate", (trace.get("debate") or {}).get("latency_ms", 0)),
+                    ) if elapsed_s + cost_ms / 1000.0 > budget_s
+                )
+                action, reason = _diagnose(eval_result, tried_actions, enable_debate,
+                                           unaffordable)
                 if action is None:
                     logger.info("scheduler.remedies_exhausted", iteration=iteration,
                                 confidence=confidence, tried=sorted(tried_actions))
