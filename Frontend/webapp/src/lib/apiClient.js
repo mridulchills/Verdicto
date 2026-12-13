@@ -113,6 +113,18 @@ export async function getSimilarCases(caseId, topK = 10) {
 }
 
 /**
+ * Get the in-corpus citation neighbourhood of a case.
+ * Resolves to { case_id, cites: [{case_id, title, year}], cited_by: [...] }.
+ * Rejects with an APIError (code CASE_NOT_FOUND / UNKNOWN) when the case or
+ * the endpoint does not exist.
+ * @param {string} caseId
+ * @returns {Promise<object>} CaseCitationsResponse
+ */
+export async function getCaseCitations(caseId) {
+  return request(`/cases/${encodeURIComponent(caseId)}/citations`);
+}
+
+/**
  * Extract text from an uploaded document (PDF/TXT).
  * @param {File} file 
  * @returns {Promise<{ filename: string, text: string }>}

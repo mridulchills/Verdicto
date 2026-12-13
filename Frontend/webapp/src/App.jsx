@@ -19,6 +19,7 @@ function App() {
           <Route index element={<NewCasePage />} />
           <Route path="progress" element={<ProgressDashboard />} />
           <Route path="results" element={<ResultsDashboard />} />
+          <Route path="results/:queryId" element={<ResultsDashboard />} />
           <Route path="debate" element={<DebateVisualization />} />
           <Route path="past-cases" element={<PastCases />} />
           <Route path="system" element={<SystemObservability />} />
