@@ -1,6 +1,8 @@
 import React from 'react';
 import { Gauge } from 'lucide-react';
-import { SIGNAL_LABELS, actionLabel, clamp01, isNum, plainReason } from './format';
+import { SIGNAL_LABELS, clamp01, isNum } from './format';
+import PassRows from './PassRows';
+import { buildPasses, stopReason } from './loop';
 
 const fmt = (v) => (isNum(v) ? v.toFixed(2) : '—');
 
@@ -26,6 +28,8 @@ const ConfidencePanel = ({ confidence }) => {
   }
   const { value, threshold, converged, passes, bestPass, signals, trajectory, history } = confidence;
   const reached = value >= threshold;
+  const rows = buildPasses({ history, trajectory, bestPass });
+  const stop = stopReason({ converged, threshold, rows });
   const status = converged
     ? 'Converged'
     : passes > 1
@@ -50,6 +54,17 @@ const ConfidencePanel = ({ confidence }) => {
         <Track value={value} threshold={threshold} tone={reached ? 'good' : 'warn'} />
       </div>
 
+      {rows.length > 0 && (
+        <details className="loop-details" open={rows.length > 1}>
+          <summary>
+            <span className="results-label">Confidence loop · {rows.length} {rows.length === 1 ? 'pass' : 'passes'}</span>
+            <span className="results-muted">{rows.length > 1 ? 'the system re-checked itself' : 'target met or no remedy applied'}</span>
+          </summary>
+          <PassRows rows={rows} threshold={threshold} />
+          {stop && <p className="loop-stop" style={{ marginTop: '0.75rem' }}>{stop}</p>}
+        </details>
+      )}
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
         <span className="results-label">What the confidence is made of</span>
         {SIGNAL_LABELS.map(({ key, label, hint }) => {
@@ -66,26 +81,6 @@ const ConfidencePanel = ({ confidence }) => {
           );
         })}
       </div>
-
-      {trajectory.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <span className="results-label">{passes} {passes === 1 ? 'pass' : 'passes'} taken</span>
-          {trajectory.map((v, i) => {
-            const entry = history[i];
-            const isBest = bestPass === i + 1;
-            return (
-              <div key={i} title={plainReason(entry?.reason)} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.78rem' }}>
-                <span style={{ width: '9.5rem', flex: '0 0 auto', color: isBest ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>
-                  {i + 1}. {actionLabel(entry?.action)}
-                </span>
-                <div style={{ flex: 1 }}><Track value={v} threshold={threshold} tone={isBest ? (reached ? 'good' : 'warn') : 'muted'} /></div>
-                <span style={{ width: '3rem', textAlign: 'right', fontFamily: 'monospace', color: isBest ? 'var(--secondary)' : 'var(--on-surface-variant)' }}>{fmt(v)}</span>
-                <span style={{ width: '3.2rem', fontSize: '0.7rem', color: 'var(--secondary)' }}>{isBest ? '★ kept' : ''}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
 
       <p className="results-muted" style={{ borderTop: '1px solid var(--outline-variant-ghost)', paddingTop: '0.75rem' }}>
         Computed by the pipeline from its own agreement signals, not from labelled outcomes. The results above come from the pass marked kept.

@@ -8,7 +8,8 @@
 import { parseQuestion } from './questionDisplay';
 
 
-import { tidyText } from '../components/results/format';
+import { normalizeConfidence, tidyText } from '../components/results/format';
+import { buildPasses, loopActionLabel, signedDelta, stopReason } from '../components/results/loop';
 
 const DISCLAIMER =
   'Research prototype. Output is machine-generated from a Supreme Court of India corpus, is not legal advice, and must be verified against the primary sources.';
@@ -206,6 +207,20 @@ function buildReportHtml(result, opts = {}) {
         : '')
     : '<p class="muted">Confidence not available for this run.</p>';
 
+  const norm = normalizeConfidence(result);
+  const passRows = norm ? buildPasses(norm) : [];
+  const passStop = norm ? stopReason({ converged: norm.converged, threshold: norm.threshold, rows: passRows }) : null;
+  const passHtml = passRows.length
+    ? `<h3 class="sub-h">Confidence loop (${passRows.length} pass${passRows.length === 1 ? '' : 'es'})</h3><table><tr><th>Pass</th><th>Action</th><th>Reason</th><th>Confidence</th><th></th></tr>${passRows
+        .map(
+          (r) =>
+            `<tr><td>${esc(r.n)}</td><td>${esc(loopActionLabel(r.action))}</td><td>${esc(r.reason || '')}${r.skipped
+              .map((x) => `<br><i>Skipped ${esc(x.label)}${x.reason ? `: ${esc(x.reason)}` : ''}</i>`)
+              .join('')}</td><td>${fmt2(r.confidence) ?? '&mdash;'}${r.delta != null ? ` (${esc(signedDelta(r.delta))})` : ''}</td><td>${r.kept ? 'kept' : ''}</td></tr>`,
+        )
+        .join('')}</table>${passStop ? `<p class="muted">${esc(passStop)}</p>` : ''}`
+    : '';
+
   const debateHtml = debate
     ? (debate.rationale ? `<p><b>Synthesis.</b> ${esc(debate.rationale)}</p>` : '') +
       debate.cases
@@ -233,6 +248,7 @@ function buildReportHtml(result, opts = {}) {
   .case h3,.case .sub,.case .scores{page-break-after:avoid}
   .case p{margin:5px 0;overflow-wrap:break-word;orphans:3;widows:3}
   .comps{margin:4px 0}.comp{display:inline-block;font-family:monospace;font-size:11px;background:#eee;border-radius:3px;padding:1px 6px;margin-right:5px}
+  .sub-h{font-size:13px;margin:12px 0 4px}
   .deb{margin:8px 0;page-break-inside:avoid}.deb p{margin:3px 0}
   .tag{font-size:10px;font-weight:bold;text-transform:uppercase;padding:1px 5px;border-radius:3px;color:#fff}
   .for{background:#2e7d32}.against{background:#b23b3b}
@@ -248,7 +264,7 @@ function buildReportHtml(result, opts = {}) {
   }${meta.query_id ? ` · Run ${esc(meta.query_id)}` : ''}</div>
 <h2>Query</h2>${queryHtml}
 <h2>Ranked precedents (${rows.length})</h2>${caseHtml || '<p class="muted">No precedents returned.</p>'}
-<h2>Confidence</h2>${confHtml}
+<h2>Confidence</h2>${confHtml}${passHtml}
 <h2>Debate summary</h2>${debateHtml}
 ${timingHtml ? `<h2>Timings</h2>${timingHtml}` : ''}
 <div class="disc">${esc(DISCLAIMER)}</div>
