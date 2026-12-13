@@ -10,6 +10,7 @@ Up to min(settings.scheduler_max_iterations, 5) passes: the initial one plus at 
 one attempt at each of the four remedies.
 """
 from __future__ import annotations
+import asyncio
 import re
 import time
 from typing import Any
@@ -408,10 +409,29 @@ class SchedulerAgent(BaseAgent):
 
                     t0 = time.monotonic()
                     debater = DebateAgent()
+
+                    # Live feed: each finished LLM call appends one item to
+                    # trace["debate"]["details"]["live"] and persists the trace once.
+                    # The lock makes seq assignment, the append and the DB write atomic,
+                    # so the concurrent advocate/opposing calls can neither lose,
+                    # duplicate nor reorder items, and never share the DB session.
+                    live: list[dict[str, Any]] = []
+                    live_lock = asyncio.Lock()
+                    calls_total = 2 * min(len(ranked_cases), 3) + 1
+                    trace["debate"]["details"] = {
+                        "live": live, "calls_total": calls_total,
+                    }
+
+                    async def _on_debate_progress(item: dict[str, Any]) -> None:
+                        async with live_lock:
+                            live.append({"seq": len(live) + 1, **item})
+                            await _callback()
+
                     debate_input = {
                         "query_id": qid,
                         "original_query": query,
                         "ranked_cases": ranked_cases,
+                        "on_progress": _on_debate_progress,
                     }
                     try:
                         debate_result = await debater.execute(debate_input)
@@ -444,6 +464,8 @@ class SchedulerAgent(BaseAgent):
                         "input_size": len(ranked_cases),
                         "output_size": len(debate_result.get("final_ranking", [])),
                         "details": {
+                            "live": live,
+                            "calls_total": calls_total,
                             # existing summary counts — keep these
                             "rounds": len(debate_result.get("debate_rounds", [])),
                             "disputes": len(debate_result.get("disagreement_flags", [])),

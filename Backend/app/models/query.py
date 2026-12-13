@@ -135,6 +135,9 @@ class QueryStatusResponse(BaseModel):
     completed_at: str | None = None
     agent_trace: AgentTrace | None = None
     confidence: Confidence | None = None
+    # Contract C7: arguments appear here as each debate LLM call finishes.
+    debate_live: list[dict[str, Any]] = Field(default_factory=list)
+    stage_detail: dict[str, Any] | None = None
 
 
 class CaseDetailResponse(BaseModel):

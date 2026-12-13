@@ -89,7 +89,9 @@ async def get_query_status(query_id: str, db: AsyncSession = Depends(get_db)) ->
         completed_at=record.completed_at.isoformat() if record.completed_at else None,
         agent_trace=trace_data,
         # Only meaningful once the job is done: mid-run the scheduler entry is absent.
-        confidence=confidence_from_trace(trace_data) if record.status == "complete" else None)
+        confidence=confidence_from_trace(trace_data) if record.status == "complete" else None,
+        debate_live=debate_live_from_trace(trace_data),
+        stage_detail=stage_detail_from_trace(trace_data) if record.status == "processing" else None)
 
 @router.get("/query/{query_id}", response_model=QueryResponse)
 async def get_query(query_id: str, db: AsyncSession = Depends(get_db)) -> QueryResponse:
@@ -113,6 +115,25 @@ async def get_query(query_id: str, db: AsyncSession = Depends(get_db)) -> QueryR
         agent_trace=trace_data,
         confidence=confidence_from_trace(trace_data),
     )
+
+
+def debate_live_from_trace(trace: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Live debate items (contract C7); empty when the debate is disabled or not started."""
+    live = (((trace or {}).get("debate") or {}).get("details") or {}).get("live")
+    return list(live) if isinstance(live, list) else []
+
+
+def stage_detail_from_trace(trace: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Progress inside the debate stage while it runs; None otherwise."""
+    debate = (trace or {}).get("debate") or {}
+    if debate.get("status") != "in_progress":
+        return None
+    details = debate.get("details") or {}
+    return {
+        "stage": "debate",
+        "calls_done": len(debate_live_from_trace(trace)),
+        "calls_total": details.get("calls_total"),
+    }
 
 
 def _loads(raw: str | None) -> Any:
