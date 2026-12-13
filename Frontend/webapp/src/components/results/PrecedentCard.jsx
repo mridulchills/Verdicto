@@ -4,7 +4,7 @@ import ScoreBreakdown from './ScoreBreakdown';
 import { isNum, pct } from './format';
 
 /** One ranked precedent. Click opens the full case; the chevron opens the score breakdown. */
-const PrecedentCard = ({ result, rank, isTop, debated, citeInfo, onOpen }) => {
+const PrecedentCard = ({ result, rank, isTop, debated, debateRank, debatePick, citeInfo, onOpen }) => {
   const [open, setOpen] = useState(false);
   const issues = Array.isArray(result.matched_issues) ? result.matched_issues.filter(Boolean) : [];
   const meta = [
@@ -41,6 +41,8 @@ const PrecedentCard = ({ result, rank, isTop, debated, citeInfo, onOpen }) => {
             <MessagesSquare size={12} /> Debated
           </span>
         )}
+        {debatePick && <span className="chip debate-pick-chip" title="The debate's top pick">Debate's pick</span>}
+        {!debatePick && isNum(debateRank) && <span style={{ fontSize: '0.7rem', color: 'var(--agent-debate)' }}>Debate rank {debateRank}</span>}
         {citeInfo && (
           <span style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)' }} title="Citation links inside this corpus">
             Cited by {citeInfo.citedBy} · cites {citeInfo.cites}
