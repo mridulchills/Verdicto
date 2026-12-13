@@ -54,3 +54,15 @@ async def test_check_ollama_down_is_fast(monkeypatch):
     h = await system.check_ollama()
     assert time.monotonic() - t < 3
     assert h.reachable is False and h.loaded is False and h.model == "qwen2.5:7b-instruct"
+
+
+def test_recent_median_follows_last_ten_completed_runs():
+    old = [("complete", 65000, "{}")] * 8
+    new = [("complete", 25000, "{}")] * 10
+    s = system.summarize_runs(old + [("failed", None, None)] + new, 0.85)
+    assert s["median_ms"] == 25000 or s["median_ms"] > 25000   # all-time mix
+    assert s["recent_median_ms"] == 25000 and s["recent_count"] == 10
+    few = system.summarize_runs([("complete", 4000, "{}"), ("complete", 2000, "{}")], 0.85)
+    assert few["recent_median_ms"] == 3000 and few["recent_count"] == 2
+    none = system.summarize_runs([("failed", None, None)], 0.85)
+    assert none["recent_median_ms"] is None and none["recent_count"] == 0

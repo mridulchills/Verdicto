@@ -21,6 +21,19 @@ logger = structlog.get_logger()
 router = APIRouter()
 
 
+def _query_not_found(query_id: str) -> HTTPException:
+    return HTTPException(status_code=404, detail={"error": {
+        "code": "QUERY_NOT_FOUND", "message": f"Query {query_id} not found", "query_id": query_id}})
+
+
+def _parse_query_id(query_id: str) -> uuid.UUID:
+    """A malformed id cannot exist in the store: answer exactly like an unknown UUID."""
+    try:
+        return uuid.UUID(query_id)
+    except (ValueError, AttributeError, TypeError):
+        raise _query_not_found(query_id) from None
+
+
 async def run_pipeline_background(query_id: str, query: str, filters: dict, options: dict):
     log = logger.bind(query_id=query_id)
     try:
@@ -77,7 +90,7 @@ async def submit_query(request: QueryRequest, background_tasks: BackgroundTasks,
 @router.get("/query/{query_id}/status", response_model=QueryStatusResponse)
 async def get_query_status(query_id: str, db: AsyncSession = Depends(get_db)) -> QueryStatusResponse:
     """Poll the status of a running or completed query."""
-    stmt = select(QueryRecord).where(QueryRecord.id == uuid.UUID(query_id))
+    stmt = select(QueryRecord).where(QueryRecord.id == _parse_query_id(query_id))
     result = await db.execute(stmt)
     record = result.scalar_one_or_none()
     if not record:
@@ -96,7 +109,7 @@ async def get_query_status(query_id: str, db: AsyncSession = Depends(get_db)) ->
 @router.get("/query/{query_id}", response_model=QueryResponse)
 async def get_query(query_id: str, db: AsyncSession = Depends(get_db)) -> QueryResponse:
     """Get the full details of a completed query."""
-    stmt = select(QueryRecord).where(QueryRecord.id == uuid.UUID(query_id))
+    stmt = select(QueryRecord).where(QueryRecord.id == _parse_query_id(query_id))
     result = await db.execute(stmt)
     record = result.scalar_one_or_none()
     if not record:
