@@ -17,7 +17,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from typing import Any
+import time
+from typing import Any, Awaitable, Callable
 
 import structlog
 
@@ -28,6 +29,33 @@ from app.core.gemini_client import get_gemini_client
 
 logger = structlog.get_logger()
 settings = get_settings()
+
+# Optional per-call progress hook: awaited once right after each advocate, opposing
+# and synthesis LLM call returns (success or failure). Receives one live item:
+# {case_id, title, role, text, points, confidence, latency_ms}. Never raises into the debate.
+ProgressCallback = Callable[[dict], Awaitable[None]]
+
+
+async def _emit(on_progress: ProgressCallback | None, item: dict) -> None:
+    if on_progress is None:
+        return
+    try:
+        await on_progress(item)
+    except Exception as e:  # progress reporting must never break the debate
+        logger.warning("debate.progress_callback_failed", error=str(e))
+
+
+def _points(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(v) for v in value if str(v).strip()]
+
+
+def _opt_confidence(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 # ── Prompt templates (from PRD) ──────────────────────────────────────────────
 
@@ -151,11 +179,14 @@ def _case_fields(case: dict) -> dict:
     }
 
 
-async def _advocate(client: Any, query: str, case: dict, per_call_timeout: float) -> dict:
+async def _advocate(client: Any, query: str, case: dict, per_call_timeout: float,
+                    on_progress: ProgressCallback | None = None) -> dict:
     """Advocate call for one case. Failures return safe defaults (case never dropped)."""
     f = _case_fields(case)
     prompt = ADVOCATE_PROMPT.format(query=query[:500], **f)
     adv: dict = {"relevance_argument": "", "key_principles": [], "confidence": 0.5}
+    t0 = time.monotonic()
+    ok = False
     try:
         raw = await asyncio.wait_for(
             client.generate_text(
@@ -165,13 +196,22 @@ async def _advocate(client: Any, query: str, case: dict, per_call_timeout: float
             timeout=per_call_timeout,
         )
         adv = _parse_json(raw)
+        ok = True
         logger.info("debate.advocate_ok", case_id=f["case_id"])
     except Exception as e:
         logger.warning("debate.advocate_failed", case_id=f["case_id"], error=str(e))
+    await _emit(on_progress, {
+        "case_id": f["case_id"], "title": str(case.get("title", "")), "role": "advocate",
+        "text": str(adv.get("relevance_argument", "")),
+        "points": _points(adv.get("key_principles")),
+        "confidence": _opt_confidence(adv.get("confidence")) if ok else None,
+        "latency_ms": int((time.monotonic() - t0) * 1000),
+    })
     return adv
 
 
-async def _opposing(client: Any, query: str, case: dict, adv: dict, per_call_timeout: float) -> dict:
+async def _opposing(client: Any, query: str, case: dict, adv: dict, per_call_timeout: float,
+                    on_progress: ProgressCallback | None = None) -> dict:
     """Opposing call for one case, given the advocate's argument."""
     f = _case_fields(case)
     prompt = OPPOSING_PROMPT.format(
@@ -181,6 +221,8 @@ async def _opposing(client: Any, query: str, case: dict, adv: dict, per_call_tim
         relevance_argument=str(adv.get("relevance_argument", ""))[:350],
     )
     opp: dict = {"counterargument": "", "weaknesses": [], "overruled_by": None, "confidence": 0.5}
+    t0 = time.monotonic()
+    ok = False
     try:
         raw = await asyncio.wait_for(
             client.generate_text(
@@ -190,9 +232,17 @@ async def _opposing(client: Any, query: str, case: dict, adv: dict, per_call_tim
             timeout=per_call_timeout,
         )
         opp = _parse_json(raw)
+        ok = True
         logger.info("debate.opposing_ok", case_id=f["case_id"])
     except Exception as e:
         logger.warning("debate.opposing_failed", case_id=f["case_id"], error=str(e))
+    await _emit(on_progress, {
+        "case_id": f["case_id"], "title": str(case.get("title", "")), "role": "opposing",
+        "text": str(opp.get("counterargument", "")),
+        "points": _points(opp.get("weaknesses")),
+        "confidence": _opt_confidence(opp.get("confidence")) if ok else None,
+        "latency_ms": int((time.monotonic() - t0) * 1000),
+    })
     return opp
 
 
@@ -230,6 +280,7 @@ class DebateAgent(BaseAgent):
         qid          = input_data.get("query_id", "")
         query        = input_data.get("original_query", "")
         ranked_cases = input_data.get("ranked_cases", [])
+        on_progress: ProgressCallback | None = input_data.get("on_progress")
 
         if not ranked_cases:
             return {
@@ -253,10 +304,10 @@ class DebateAgent(BaseAgent):
         try:
             # ── Rounds 1 & 2: all advocates concurrently, then all opposers ──
             advs = await asyncio.gather(
-                *[_advocate(client, query, c, per_call_timeout) for c in top_cases]
+                *[_advocate(client, query, c, per_call_timeout, on_progress) for c in top_cases]
             )
             opps = await asyncio.gather(
-                *[_opposing(client, query, c, a, per_call_timeout)
+                *[_opposing(client, query, c, a, per_call_timeout, on_progress)
                   for c, a in zip(top_cases, advs)]
             )
             entries: list[dict] = [
@@ -280,6 +331,8 @@ class DebateAgent(BaseAgent):
             )
 
             synthesis: dict = {}
+            syn_t0 = time.monotonic()
+            syn_ok = False
             try:
                 syn_raw = await asyncio.wait_for(
                     client.generate_text(
@@ -289,6 +342,7 @@ class DebateAgent(BaseAgent):
                     timeout=per_call_timeout,
                 )
                 synthesis = _parse_json(syn_raw)
+                syn_ok = True
                 logger.info("debate.synthesis_ok", query_id=qid)
             except Exception as e:
                 logger.warning("debate.synthesis_failed", query_id=qid, error=str(e))
@@ -297,6 +351,14 @@ class DebateAgent(BaseAgent):
                     "rationale": "Synthesis unavailable — using advocate confidence ranking.",
                     "disputes": [],
                 }
+            await _emit(on_progress, {
+                "case_id": "", "title": "Chief Justice synthesis", "role": "synthesis",
+                "text": str(synthesis.get("rationale", "")) if syn_ok else "",
+                "points": [_clean_case_id(c) for c in synthesis.get("final_ranking", [])]
+                          if syn_ok and isinstance(synthesis.get("final_ranking"), list) else [],
+                "confidence": None,
+                "latency_ms": int((time.monotonic() - syn_t0) * 1000),
+            })
 
             # ── Build final ranking — never drop cases ────────────────────
             # Only cases that were actually debated may appear: the model both echoes
