@@ -13,6 +13,7 @@ import LegalTerm from '../components/results/LegalTerm';
 import { loadCitations } from '../components/results/caseCache';
 import { buildTitleMap, debateEnabled, debatedIds, formatSeconds, isNum, normalizeConfidence, replaceCaseIds } from '../components/results/format';
 import '../components/results/results.css';
+import ExportButton from '../components/ExportButton';
 
 const PREFETCH_CITATIONS = 10;
 
@@ -126,7 +127,9 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
             {debateOn === false && <span className="chip" title="The for-and-against debate stage was skipped for this run">Fast run · no debate</span>}
           </div>
         </div>
-        <div className="results-header-actions" style={{ display: 'flex', gap: '0.75rem', flex: '0 0 auto' }} />
+        <div className="results-header-actions" style={{ display: 'flex', gap: '0.75rem', flex: '0 0 auto' }}>
+          <ExportButton result={result} queryText={queryText} />
+        </div>
       </div>
 
       {results.length === 0 ? (

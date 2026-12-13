@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Download, Bookmark, Share2, HelpCircle, Bell, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { getSystemStats } from '../lib/apiClient';
 
 const Topbar = () => {
@@ -54,17 +54,6 @@ const Topbar = () => {
         </div>
       </div>
 
-      {/* Actions */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-        <button className="icon-btn" style={{ position: 'relative' }}>
-          <Bell size={18} /> 
-          Alerts
-        </button>
-        <div style={{ width: '1px', height: '24px', backgroundColor: 'var(--outline-variant-ghost)' }}></div>
-        <button className="icon-btn" title="Export to PDF/DOCX"><Download size={18} /> Export</button>
-        <button className="icon-btn" title="Save Snapshot"><Bookmark size={18} /> Snapshot</button>
-        <button className="icon-btn" title="Share Results"><Share2 size={18} /> Share</button>
-      </div>
     </header>
   );
 };
