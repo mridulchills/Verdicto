@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { HardDrive, Activity, Briefcase, Cpu, Clock, Info } from 'lucide-react';
 import { getSystemStats, listQueries } from '../lib/apiClient';
+import { questionLabel } from '../lib/questionDisplay';
 import { formatSeconds, formatWhen } from '../components/results/format';
 
 const Stat = ({ icon, label, value, color }) => (
@@ -69,8 +70,8 @@ const Profile = () => {
               {recent.map((q) => (
                 <div key={q.query_id} style={{ borderBottom: '1px solid var(--outline-variant-ghost)', paddingBottom: '0.75rem' }}>
                   {q.status === 'complete'
-                    ? <Link to={`/results/${q.query_id}`} style={{ fontSize: '0.875rem', color: 'var(--on-surface)', textDecoration: 'none' }}>{(q.query_text || '').slice(0, 110)}{(q.query_text || '').length > 110 ? '…' : ''}</Link>
-                    : <div style={{ fontSize: '0.875rem' }}>{(q.query_text || '').slice(0, 110)}{(q.query_text || '').length > 110 ? '…' : ''}</div>}
+                    ? <Link to={`/results/${q.query_id}`} style={{ fontSize: '0.875rem', color: 'var(--on-surface)', textDecoration: 'none' }}>{questionLabel(q.query_text).slice(0, 110)}{questionLabel(q.query_text).length > 110 ? '…' : ''}</Link>
+                    : <div style={{ fontSize: '0.875rem' }}>{questionLabel(q.query_text).slice(0, 110)}{questionLabel(q.query_text).length > 110 ? '…' : ''}</div>}
                   <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '2px' }}>
                     {formatWhen(q.created_at) || ''}
                     {formatSeconds(q.processing_time_ms) ? ` · ${formatSeconds(q.processing_time_ms)}` : ''}

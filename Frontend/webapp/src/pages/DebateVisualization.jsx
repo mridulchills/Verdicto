@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { Network, Loader2, Scale, Gavel, ShieldCheck, ShieldAlert, AlertTriangle, ArrowRightLeft, Equal } from 'lucide-react';
 import { listQueries, getQuery, getQueryStatus, getCaseDetails } from '../lib/apiClient';
+import { questionLabel } from '../lib/questionDisplay';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -355,7 +356,7 @@ const DebateVisualization = () => {
             {!runs.some(q => q.query_id === selectedId) && selectedId && <option value={selectedId}>Current run</option>}
             {runs.map(q => (
               <option key={q.query_id} value={q.query_id}>
-                {(formatDate(q.created_at) ?? '')} — {q.query_text.length > 60 ? `${q.query_text.slice(0, 60)}…` : q.query_text}
+                {(formatDate(q.created_at) ?? '')} — {questionLabel(q.query_text).length > 60 ? `${questionLabel(q.query_text).slice(0, 60)}…` : questionLabel(q.query_text)}
                 {q.status !== 'complete' ? ` [${q.status}]` : ''}
               </option>
             ))}
@@ -365,7 +366,7 @@ const DebateVisualization = () => {
       {queryText && (
         <div>
           <div style={LABEL}>QUERY</div>
-          <p className="body-md" style={{ marginTop: '2px', lineHeight: 1.5 }}>{queryText}</p>
+          <p className="body-md" style={{ marginTop: '2px', lineHeight: 1.5 }}>{questionLabel(queryText)}</p>
         </div>
       )}
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>

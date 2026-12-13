@@ -5,6 +5,8 @@
  * contracts (confidence, score_components, matched_issues, debate titles) are
  * included when present and silently omitted when not. Nothing is invented.
  */
+import { parseQuestion } from './questionDisplay';
+
 
 import { tidyText } from '../components/results/format';
 
@@ -85,6 +87,15 @@ function stageTimings(result) {
     .map(([name, v]) => ({ stage: name, latency_ms: v.latency_ms, status: v.status }));
 }
 
+function queryBlock(text) {
+  if (!text) return '<p><span class="muted">Query text not available for this run.</span></p>';
+  const q = parseQuestion(text);
+  if (q.kind === 'document') {
+    return `<p><strong>Uploaded document:</strong> ${esc(q.filename)}</p><p style="white-space:pre-wrap">${esc(q.body)}</p>`;
+  }
+  return `<p style="white-space:pre-wrap">${esc(q.body)}</p>`;
+}
+
 function resolveMeta(result, opts = {}) {
   const queryText = opts.queryText || result?.query_text || result?.query || '';
   return {
@@ -152,6 +163,7 @@ function buildReportHtml(result, opts = {}) {
   const conf = getConfidence(result);
   const debate = getDebate(result);
   const timings = stageTimings(result);
+  const queryHtml = queryBlock(meta.query);
   const when = meta.completed_at || meta.created_at;
   const dateStr = when ? new Date(when).toLocaleString('en-IN', DATE_FMT) : new Date().toLocaleString('en-IN', DATE_FMT);
   const rows = result.results || [];
@@ -234,7 +246,7 @@ function buildReportHtml(result, opts = {}) {
 <div class="meta">${esc(dateStr)}${meta.model ? ` · Model: ${esc(meta.model)}` : ''}${
     meta.processing_time_ms ? ` · Run time ${(meta.processing_time_ms / 1000).toFixed(1)} s` : ''
   }${meta.query_id ? ` · Run ${esc(meta.query_id)}` : ''}</div>
-<h2>Query</h2><p>${meta.query ? esc(meta.query) : '<span class="muted">Query text not available for this run.</span>'}</p>
+<h2>Query</h2>${queryHtml}
 <h2>Ranked precedents (${rows.length})</h2>${caseHtml || '<p class="muted">No precedents returned.</p>'}
 <h2>Confidence</h2>${confHtml}
 <h2>Debate summary</h2>${debateHtml}

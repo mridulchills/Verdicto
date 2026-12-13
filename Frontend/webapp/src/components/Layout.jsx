@@ -4,6 +4,7 @@ import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import { Map, Cpu, FileText, Activity, MessageSquare, FolderArchive, Clock } from 'lucide-react';
 import { listQueries } from '../lib/apiClient';
+import { questionLabel } from '../lib/questionDisplay';
 import '../index.css';
 
 const NAV_ENTRIES = [
@@ -67,9 +68,9 @@ const PaletteBody = ({ onClose }) => {
             </div>
           )}
           {recentItems.map(q => (
-            <div key={q.query_id} className="cmd-k-item" title={q.query_text}
+            <div key={q.query_id} className="cmd-k-item" title={questionLabel(q.query_text)}
               onClick={() => { navigate(`/results/${q.query_id}`); onClose(); }}>
-              <Clock size={16} style={{ color: 'var(--agent-weighting)', flexShrink: 0 }}/> {truncate(q.query_text)}
+              <Clock size={16} style={{ color: 'var(--agent-weighting)', flexShrink: 0 }}/> {truncate(questionLabel(q.query_text))}
             </div>
           ))}
         </div>

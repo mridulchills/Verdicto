@@ -3,6 +3,7 @@ import { Activity, Terminal, BrainCircuit, RefreshCw, Compass, Search, Combine, 
 import { useNavigate, useLocation } from 'react-router-dom';
 import StateCard from '../components/results/StateCard';
 import { queryLegalCases, getQueryStatus, getQuery } from '../lib/apiClient';
+import { questionLabel } from '../lib/questionDisplay';
 import LiveDebate from '../components/progress/LiveDebate';
 import { RUN_ESTIMATE, formatConfidence } from '../components/results/format';
 
@@ -247,7 +248,7 @@ const ProgressDashboard = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           <div className="log-block">
             <div style={{ color: 'var(--agent-planner)' }}>[INITIALIZING] Establishing pipeline...</div>
-            <div>&gt; Query received: "{apiResult?.query_text || activeQueryText || '...'}"</div>
+            <div>&gt; Query received: "{questionLabel(apiResult?.query_text || activeQueryText) || '...'}"</div>
           </div>
           {displayOrder.map((traceKey) => {
             const entry = trace[traceKey];
