@@ -5,12 +5,12 @@ Call 1 — Advocate:   strongest relevance argument for each top case
 Call 2 — Opposing:   counterarguments and weaknesses
 Call 3 — Synthesis:  Chief Justice consensus ranking
 
-Cases are processed sequentially (Ollama is single-GPU; concurrent requests
-just queue and each times out waiting). Top 3 cases × 2 calls + 1 synthesis
-= 7 LLM calls total. Each call gets 50 s → worst case ~6 min, but deepseek-r1:8b
-typically answers in 15-30 s so real time is ~2 min.
+Generation time is proportional to output length, so every call asks for ONE
+short sentence and carries a hard token cap. The three advocate calls run
+concurrently, then the three opposing calls (they need the advocate text).
+Top 3 cases x 2 calls + 1 synthesis = 7 LLM calls total.
 
-A hard outer timeout of 110 s is applied so the pipeline never hangs.
+A per-call timeout is applied so the pipeline never hangs.
 """
 from __future__ import annotations
 
@@ -35,6 +35,8 @@ ADVOCATE_PROMPT = """You are a Senior Advocate in the Supreme Court of India.
 Given the legal query and the following case, make the strongest possible argument
 for why this case is highly relevant as a precedent.
 Be specific about which legal principles from the case apply.
+Write relevance_argument as ONE sentence of 25 to 40 words that names the specific
+legal principle; key_principles at most 2 items of under 8 words each.
 
 Query: {query}
 
@@ -47,12 +49,15 @@ Case:
   Reasoning: {reasoning}
   Outcome: {outcome}
 
-Respond with ONLY valid JSON (no markdown, no explanation):
-{{"relevance_argument": "...", "key_principles": ["...", "..."], "confidence": 0.85}}"""
+Respond with ONLY valid JSON (no markdown, no explanation).
+Choose your own confidence between 0.5 and 0.95 for how relevant this case is:
+{{"relevance_argument": "...", "key_principles": ["...", "..."], "confidence": 0.0}}"""
 
 OPPOSING_PROMPT = """You are a Senior Advocate in the Supreme Court of India tasked with
 challenging precedent selection. Identify weaknesses in the relevance argument below.
 Was this case overruled? Is the factual matrix different? Are there stronger precedents?
+Write counterargument as ONE sentence of 20 to 35 words naming the concrete difference
+or weakness; weaknesses at most 2 items of under 8 words each.
 
 Query: {query}
 
@@ -66,11 +71,12 @@ Case:
 Advocate's Argument: {relevance_argument}
 
 Respond with ONLY valid JSON (no markdown, no explanation).
-Set confidence between 0.5 and 0.9 based on how strong the counterargument is:
-{{"counterargument": "...", "weaknesses": ["...", "..."], "overruled_by": null, "confidence": 0.75}}"""
+Choose your own confidence between 0.5 and 0.9 for how strong the counterargument is:
+{{"counterargument": "...", "weaknesses": ["...", "..."], "overruled_by": null, "confidence": 0.0}}"""
 
 SYNTHESIS_PROMPT = """You are a Chief Justice reviewing arguments from both sides.
-Produce a final consensus ranking with brief justification.
+Produce a final consensus ranking with brief justification
+(rationale: one sentence of 25 to 40 words).
 
 Query: {query}
 
@@ -78,7 +84,13 @@ Cases with arguments:
 {debate_transcript}
 
 Respond with ONLY valid JSON (no markdown, no explanation):
-{{"final_ranking": ["case_id_1", "case_id_2", "case_id_3"], "rationale": "2-3 sentence explanation", "disputes": []}}"""
+{{"final_ranking": ["case_id_1", "case_id_2", "case_id_3"], "rationale": "one sentence", "disputes": []}}"""
+
+
+# Output token caps (Ollama num_predict). Generation time scales with these.
+ADVOCATE_MAX_TOKENS = 170
+OPPOSING_MAX_TOKENS = 150
+SYNTHESIS_MAX_TOKENS = 120
 
 
 # ── JSON parser ───────────────────────────────────────────────────────────────
@@ -119,80 +131,92 @@ def _clean_case_id(value: Any) -> str:
     happened. Strip the echoed key, surrounding quotes and whitespace.
     """
     s = str(value).strip().strip("\"'").strip()
-    m = re.match(r"^case[_ ]?id\s*[:=]\s*(.+)$", s, re.IGNORECASE)
+    m = re.match(r"^case[_ ]?id[\s:=_]+(.+)$", s, re.IGNORECASE)
     if m:
         s = m.group(1)
     return s.strip().strip("\"'").strip()
 
 
-# ── Per-case debate (sequential advocate → opposing) ─────────────────────────
+# ── Per-case calls ────────────────────────────────────────────────────────────
 
-async def _debate_one_case(
-    client: Any,
-    query: str,
-    case: dict,
-    per_call_timeout: float,
-) -> dict:
-    """
-    Run advocate then opposing for a single case.
-    Both calls are sequential — Ollama processes one at a time anyway.
-    Failures are caught and return safe defaults so the case is never dropped.
-    """
-    case_id   = case.get("case_id", "?")
-    title     = str(case.get("title", ""))[:100]
-    year      = case.get("year", "")
-    facts     = str(case.get("facts_text", ""))[:500]
-    issues    = str(case.get("issues_text", ""))[:350]
-    reasoning = str(case.get("reasoning_text", ""))[:400]
-    outcome   = str(case.get("outcome_text", ""))[:150]
+def _case_fields(case: dict) -> dict:
+    return {
+        "case_id":   case.get("case_id", "?"),
+        "title":     str(case.get("title", ""))[:100],
+        "year":      case.get("year", ""),
+        "facts":     str(case.get("facts_text", ""))[:500],
+        "issues":    str(case.get("issues_text", ""))[:350],
+        "reasoning": str(case.get("reasoning_text", ""))[:400],
+        "outcome":   str(case.get("outcome_text", ""))[:150],
+    }
 
-    # ── Advocate ──────────────────────────────────────────────────────────
-    adv_prompt = ADVOCATE_PROMPT.format(
-        query=query[:500],
-        case_id=case_id, title=title, year=year,
-        facts=facts, issues=issues, reasoning=reasoning, outcome=outcome,
-    )
+
+async def _advocate(client: Any, query: str, case: dict, per_call_timeout: float) -> dict:
+    """Advocate call for one case. Failures return safe defaults (case never dropped)."""
+    f = _case_fields(case)
+    prompt = ADVOCATE_PROMPT.format(query=query[:500], **f)
     adv: dict = {"relevance_argument": "", "key_principles": [], "confidence": 0.5}
     try:
         raw = await asyncio.wait_for(
-            client.generate_text(adv_prompt, model="flash", temperature=0.3),
+            client.generate_text(
+                prompt, model="flash", temperature=0.3,
+                max_tokens=ADVOCATE_MAX_TOKENS, json_mode=True,
+            ),
             timeout=per_call_timeout,
         )
         adv = _parse_json(raw)
-        logger.info("debate.advocate_ok", case_id=case_id)
+        logger.info("debate.advocate_ok", case_id=f["case_id"])
     except Exception as e:
-        logger.warning("debate.advocate_failed", case_id=case_id, error=str(e))
+        logger.warning("debate.advocate_failed", case_id=f["case_id"], error=str(e))
+    return adv
 
-    # ── Opposing ──────────────────────────────────────────────────────────
-    opp_prompt = OPPOSING_PROMPT.format(
+
+async def _opposing(client: Any, query: str, case: dict, adv: dict, per_call_timeout: float) -> dict:
+    """Opposing call for one case, given the advocate's argument."""
+    f = _case_fields(case)
+    prompt = OPPOSING_PROMPT.format(
         query=query[:500],
-        case_id=case_id, title=title, year=year,
-        facts=facts, issues=issues,
+        case_id=f["case_id"], title=f["title"], year=f["year"],
+        facts=f["facts"], issues=f["issues"],
         relevance_argument=str(adv.get("relevance_argument", ""))[:350],
     )
     opp: dict = {"counterargument": "", "weaknesses": [], "overruled_by": None, "confidence": 0.5}
     try:
         raw = await asyncio.wait_for(
-            client.generate_text(opp_prompt, model="flash", temperature=0.3),
+            client.generate_text(
+                prompt, model="flash", temperature=0.3,
+                max_tokens=OPPOSING_MAX_TOKENS, json_mode=True,
+            ),
             timeout=per_call_timeout,
         )
         opp = _parse_json(raw)
-        logger.info("debate.opposing_ok", case_id=case_id)
+        logger.info("debate.opposing_ok", case_id=f["case_id"])
     except Exception as e:
-        logger.warning("debate.opposing_failed", case_id=case_id, error=str(e))
+        logger.warning("debate.opposing_failed", case_id=f["case_id"], error=str(e))
+    return opp
 
+
+def _confidence(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.5
+
+
+def _entry(case: dict, adv: dict, opp: dict) -> dict:
     return {
-        "case_id": case_id,
+        "case_id": case.get("case_id", "?"),
+        "title": str(case.get("title", "")),
         "advocate": {
             "relevance_argument": str(adv.get("relevance_argument", "")),
             "key_principles":     adv.get("key_principles", []),
-            "confidence":         float(adv.get("confidence", 0.5)),
+            "confidence":         _confidence(adv.get("confidence", 0.5)),
         },
         "opposing": {
             "counterargument": str(opp.get("counterargument", "")),
             "weaknesses":      opp.get("weaknesses", []),
             "overruled_by":    opp.get("overruled_by"),
-            "confidence":      float(opp.get("confidence", 0.5)),
+            "confidence":      _confidence(opp.get("confidence", 0.5)),
         },
     }
 
@@ -221,19 +245,23 @@ class DebateAgent(BaseAgent):
         client = get_gemini_client()
         client.reset_circuit()
 
-        # Per-call timeout: 120 s each.
-        # deepseek-r1:8b can take 30-90 s depending on prompt length.
-        # 7 calls × 120 s worst-case = 840 s, but real time ~3-5 min.
+        # Per-call timeout: 120 s each (calls queue on the shared Ollama server).
         per_call_timeout = 120.0
 
         logger.info("debate.start", query_id=qid, cases=len(top_cases))
 
         try:
-            # ── Rounds 1 & 2: Advocate + Opposing (sequential per case) ──
-            entries: list[dict] = []
-            for case in top_cases:
-                entry = await _debate_one_case(client, query, case, per_call_timeout)
-                entries.append(entry)
+            # ── Rounds 1 & 2: all advocates concurrently, then all opposers ──
+            advs = await asyncio.gather(
+                *[_advocate(client, query, c, per_call_timeout) for c in top_cases]
+            )
+            opps = await asyncio.gather(
+                *[_opposing(client, query, c, a, per_call_timeout)
+                  for c, a in zip(top_cases, advs)]
+            )
+            entries: list[dict] = [
+                _entry(c, a, o) for c, a, o in zip(top_cases, advs, opps)
+            ]
 
             # ── Round 3: Synthesis ────────────────────────────────────────
             transcript_lines = []
@@ -254,7 +282,10 @@ class DebateAgent(BaseAgent):
             synthesis: dict = {}
             try:
                 syn_raw = await asyncio.wait_for(
-                    client.generate_text(synthesis_prompt, model="flash", temperature=0.1),
+                    client.generate_text(
+                        synthesis_prompt, model="flash", temperature=0.1,
+                        max_tokens=SYNTHESIS_MAX_TOKENS, json_mode=True,
+                    ),
                     timeout=per_call_timeout,
                 )
                 synthesis = _parse_json(syn_raw)

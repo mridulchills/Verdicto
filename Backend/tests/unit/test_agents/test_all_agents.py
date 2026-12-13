@@ -46,7 +46,7 @@ async def test_query_planner_basic():
 @pytest.mark.asyncio
 async def test_query_planner_graceful_degradation():
     """Test query planner handles malformed Gemini response."""
-    with patch("app.core.gemini_client.get_gemini_client") as mock_client_fn:
+    with patch("app.agents.query_planner.get_gemini_client") as mock_client_fn:
         mock_client = MagicMock()
         mock_client.generate_text = AsyncMock(return_value="not valid json at all")
         mock_client_fn.return_value = mock_client
@@ -130,12 +130,12 @@ async def test_evaluator_empty_results():
 
 @pytest.mark.asyncio
 async def test_debate_agent_basic():
-    """Test debate agent runs 3 rounds."""
+    """Test debate agent runs advocate/opposing + synthesis rounds."""
     advocate_resp = json.dumps({"relevance_argument": "highly relevant", "key_principles": ["separability"], "confidence": 0.9})
     opposing_resp = json.dumps({"counterargument": "different facts", "weaknesses": ["factual distinction"], "overruled_by": None, "confidence": 0.7})
     synthesis_resp = json.dumps({"final_ranking": ["case_1"], "rationale": "case_1 is most relevant", "disputes": []})
 
-    with patch("app.core.gemini_client.get_gemini_client") as mock_client_fn:
+    with patch("app.agents.debate.get_gemini_client") as mock_client_fn:
         mock_client = MagicMock()
         mock_client.generate_text = AsyncMock(side_effect=[advocate_resp, opposing_resp, synthesis_resp])
         mock_client_fn.return_value = mock_client
@@ -148,7 +148,7 @@ async def test_debate_agent_basic():
             "ranked_cases": [{"case_id": "case_1", "title": "Test Case", "year": 2023, "bench": "3-Judge", "facts_text": "test facts"}],
         })
 
-        assert len(result["debate_rounds"]) == 3
+        assert len(result["debate_rounds"]) == 2
         assert "case_1" in result["final_ranking"]
 
 
