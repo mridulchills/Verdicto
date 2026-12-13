@@ -21,6 +21,7 @@ from app.agents.query_planner import QueryPlannerAgent
 from app.agents.retriever import RetrieverAgent
 from app.agents.precedent_weighter import PrecedentWeighterAgent
 from app.agents.debate import DebateAgent
+from app.core.text_clean import clean_segment
 from app.agents.evaluator import SIGNAL_WEIGHTS, EvaluatorAgent, matched_issues_for_case
 from app.core.config import get_settings
 from app.core.exceptions import AgentError
@@ -677,13 +678,11 @@ class SchedulerAgent(BaseAgent):
                     clean_title = f"Case {case.get('case_id', '')}"
 
                 # Per-case reasoning: use reasoning_text as ratio decidendi
-                reasoning = (case.get("reasoning_text", "") or "").strip()
-                # Take first 500 chars of reasoning as the ratio decidendi
-                ratio_decidendi = reasoning[:500] if reasoning else ""
+                # Cleaned of OCR/page-header artefacts, cut at a sentence boundary (<= 500 chars)
+                ratio_decidendi = clean_segment(case.get("reasoning_text"), 500)
 
                 # Per-case outcome: use outcome_text as relief
-                outcome_text = (case.get("outcome_text", "") or "").strip()
-                relief = outcome_text[:300] if outcome_text else ""
+                relief = clean_segment(case.get("outcome_text"), 300)
 
                 # Per-case debate analysis
                 case_debate = per_case_debate.get(case.get("case_id", ""), {})
@@ -691,11 +690,10 @@ class SchedulerAgent(BaseAgent):
                 weakness_arg = case_debate.get("weakness", "")
 
                 # Snippet: first 300 chars of facts
-                raw_facts = (case.get("facts_text", "") or "").strip()
-                snippet = raw_facts[:300] if raw_facts else ""
+                snippet = clean_segment(case.get("facts_text"), 300)
 
                 # Issues from this case
-                case_issues_text = (case.get("issues_text", "") or "").strip()
+                case_issues_text = clean_segment(case.get("issues_text"))
                 # Extract first 2 sentences as precedent issues
                 sentences = re.split(r'(?<=[.?])\s+', case_issues_text)
                 precedent_issues = [s.strip() for s in sentences[:3] if len(s.strip()) > 20]

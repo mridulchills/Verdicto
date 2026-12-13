@@ -25,6 +25,24 @@ router = APIRouter()
 OLLAMA_TIMEOUT_S = 1.5
 
 
+def _git_version() -> str:
+    """Short git SHA of the code this process was started from ("unknown" outside git)."""
+    import subprocess
+    from pathlib import Path
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=3)
+        return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else "unknown"
+    except Exception:
+        return "unknown"
+
+
+# Computed once at import, so /health reports the commit the server STARTED on even if
+# the working tree is later moved by `git pull` (that mismatch is what demo_up.sh detects).
+APP_VERSION = _git_version()
+
+
 class LLMHealth(BaseModel):
     provider: str = "ollama"
     model: str = ""
@@ -37,6 +55,7 @@ class SystemHealthResponse(BaseModel):
     """GET /api/v1/health response."""
 
     status: str = "healthy"
+    version: str = APP_VERSION
     database: str = "unknown"
     faiss: str = "unknown"
     redis: str = "unknown"

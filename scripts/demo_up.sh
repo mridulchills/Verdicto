@@ -109,9 +109,30 @@ export OLLAMA_MODEL
 export FAISS_INDEX_PATH="${FAISS_INDEX_PATH:-$REPO_ROOT/data/index/cases.index}"
 export FAISS_MAPPING_PATH="${FAISS_MAPPING_PATH:-$REPO_ROOT/data/index/cases_mapping.json}"
 export PYTHONDONTWRITEBYTECODE=1
+# No network on stage: when the embedding model is already in the local Hugging Face cache,
+# stop sentence-transformers from calling the Hub at start-up. Falls back to online otherwise.
+HF_CACHE="${HF_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}"
+if [ -d "$HF_CACHE/models--sentence-transformers--all-MiniLM-L6-v2/snapshots" ] \
+   && [ -n "$(ls -A "$HF_CACHE/models--sentence-transformers--all-MiniLM-L6-v2/snapshots" 2>/dev/null)" ]; then
+  export HF_HUB_OFFLINE=1
+  say "Embedding model found in local cache: Hugging Face offline mode on"
+else
+  warn "Embedding model not in $HF_CACHE: API will download it (needs internet once)."
+fi
+
+CODE_VERSION=$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
+STALE=""
 API_URL="http://127.0.0.1:$API_PORT"
 if curl -sf "$API_URL/api/v1/health" >/dev/null 2>&1; then
-  say "API already answering on :$API_PORT (left as is)"
+  RUNNING_VERSION=$(curl -sf "$API_URL/api/v1/health" | json_get version 2>/dev/null || echo "none (older than this check)")
+  if [ "$CODE_VERSION" != unknown ] && [ "$RUNNING_VERSION" != "$CODE_VERSION" ]; then
+    STALE="the API on :$API_PORT runs commit $RUNNING_VERSION but this checkout is at $CODE_VERSION"
+    warn "STALE API: $STALE."
+    warn "It was started before your last git pull and is serving OLD code. Fix: run scripts/demo_down.sh, then scripts/demo_up.sh."
+    warn "(If demo_down.sh says nothing is recorded, stop the process on :$API_PORT: lsof -nP -iTCP:$API_PORT -sTCP:LISTEN)"
+  else
+    say "API already answering on :$API_PORT at commit $RUNNING_VERSION (left as is)"
+  fi
 else
   lsof -nP -iTCP:"$API_PORT" -sTCP:LISTEN >/dev/null 2>&1 && die "Port $API_PORT is in use by something that is not the Verdicto API."
   say "Starting API on :$API_PORT (loads FAISS + embedding model, ~15 s)"
@@ -129,14 +150,29 @@ echo "$HEALTH" | grep -q '"redis":"connected"' || warn "Redis not running; only 
 
 # ── 6. Frontend ──────────────────────────────────────────────────────────
 WEB_URL="http://127.0.0.1:$WEB_PORT"
-if curl -sf "$WEB_URL/" >/dev/null 2>&1; then
-  say "Frontend already answering on :$WEB_PORT (left as is)"
-else
-  lsof -nP -iTCP:"$WEB_PORT" -sTCP:LISTEN >/dev/null 2>&1 && die "Port $WEB_PORT is in use by something else."
-  WEBAPP="$REPO_ROOT/Frontend/webapp"
+WEBAPP="$REPO_ROOT/Frontend/webapp"
+# Rebuild when dist/ is missing or older than any source file (vite preview serves dist/ from
+# disk, so a rebuild also refreshes an already-running preview).
+need_build() {
+  [ -f "$WEBAPP/dist/index.html" ] || return 0
+  [ -n "$(find "$WEBAPP/src" "$WEBAPP/public" "$WEBAPP/index.html" "$WEBAPP/package.json" "$WEBAPP/vite.config.js" \
+          -type f -newer "$WEBAPP/dist/index.html" 2>/dev/null | head -1)" ]
+}
+build_frontend() {
   [ -d "$WEBAPP/node_modules" ] || { say "npm ci"; ( cd "$WEBAPP" && npm ci --no-audit --no-fund --loglevel=error ); }
   say "Building frontend"
   ( cd "$WEBAPP" && npm run build >"$STATE_DIR/web-build.log" 2>&1 ) || die "Frontend build failed. See $STATE_DIR/web-build.log"
+}
+if curl -sf "$WEB_URL/" >/dev/null 2>&1; then
+  if need_build; then
+    say "Frontend dist/ is older than the source: rebuilding (running preview serves the new build)"
+    build_frontend
+  else
+    say "Frontend already answering on :$WEB_PORT, dist/ is up to date (left as is)"
+  fi
+else
+  lsof -nP -iTCP:"$WEB_PORT" -sTCP:LISTEN >/dev/null 2>&1 && die "Port $WEB_PORT is in use by something else."
+  if need_build; then build_frontend; else say "Frontend dist/ is up to date (build skipped)"; fi
   say "Starting frontend on :$WEB_PORT"
   ( cd "$WEBAPP" && VITE_API_PROXY_TARGET="$API_URL" exec nohup ./node_modules/.bin/vite preview --host 127.0.0.1 --port "$WEB_PORT" --strictPort \
       > "$STATE_DIR/web.log" 2>&1 < /dev/null ) &
@@ -172,6 +208,9 @@ print("   smoke ok: %d ms, top result: %s" % (d["processing_time_ms"], r[0]["tit
 fi
 
 echo
+if [ -n "$STALE" ]; then
+  warn "REMINDER: STALE API ($STALE). Run scripts/demo_down.sh, then scripts/demo_up.sh, before the demo."
+fi
 say "Verdicto demo is up:  $WEB_URL"
 echo "   API docs: $API_URL/docs    logs: $STATE_DIR/"
 echo "   Optional: scripts/demo_prerun.py (recorded runs for History)   Stop: scripts/demo_down.sh"
