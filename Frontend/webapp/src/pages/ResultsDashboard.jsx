@@ -107,6 +107,8 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
   const top = results[0] || null;
   const sched = trace?.scheduler?.details || {};
   const rationale = debateOn !== false ? replaceCaseIds(trace?.debate?.details?.consensus_rationale, titleMap) : '';
+  const pick = results.findIndex((r) => r.debate_pick === true);
+  const preferred = pick >= 0 ? { isTop: pick === 0, title: results[pick].title } : null;
   const hasGraph = citeState.status !== 'unavailable';
 
   const citeInfoFor = (r) => {
@@ -159,6 +161,11 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
               <FileSearch size={20} style={{ color: 'var(--primary)' }} /> Ranked{' '}
               <LegalTerm term="Precedents" definition="A previous court decision used to decide a new case. Guides future rulings." />
             </h3>
+            {preferred && !preferred.isTop && (
+              <p className="body-md" style={{ margin: 0, color: 'var(--on-surface-variant)' }}>
+                The debate preferred <strong style={{ color: 'var(--on-surface)' }}>{preferred.title || 'another case'}</strong>; the list stays ordered by score.
+              </p>
+            )}
             {results.map((r, i) => (
               <PrecedentCard
                 key={r.case_id}
@@ -166,6 +173,8 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
                 rank={i + 1}
                 isTop={i === 0}
                 debated={debated.has(r.case_id)}
+                debateRank={isNum(r.debate_rank) ? r.debate_rank : null}
+                debatePick={r.debate_pick === true}
                 citeInfo={citeInfoFor(r)}
                 onOpen={openCase}
               />

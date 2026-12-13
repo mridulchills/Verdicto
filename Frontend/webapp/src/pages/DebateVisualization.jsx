@@ -90,7 +90,7 @@ function BulletList({ items, color }) {
   );
 }
 
-function CaseDebateCard({ index, name, caseId, year, entry, advConf, oppConf }) {
+function CaseDebateCard({ index, name, caseId, year, entry, advConf, oppConf, debateRank }) {
   const adv = entry.advocate;
   const opp = entry.opposing;
   return (
@@ -101,6 +101,8 @@ function CaseDebateCard({ index, name, caseId, year, entry, advConf, oppConf }) 
           <span className="newsreader" style={{ fontSize: '1.2rem', color: 'var(--on-surface)' }}>
             {name}{year ? ` (${year})` : ''}
           </span>
+          {debateRank === 1 && <span className="chip" style={{ color: 'var(--agent-evaluator)', border: '1px solid var(--agent-evaluator)' }}>Judge's pick</span>}
+          {debateRank > 1 && <span style={{ fontSize: '0.7rem', color: 'var(--agent-evaluator)' }}>Debate rank {debateRank}</span>}
         </div>
         <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', marginTop: '2px' }}>{caseId}</div>
       </div>
@@ -443,7 +445,7 @@ const DebateVisualization = () => {
           const t = titleFor(entry.case_id, entry.title);
           return (
             <CaseDebateCard key={entry.case_id || i} index={i} name={t.name} year={t.year}
-              caseId={entry.case_id} entry={entry} advConf={confs.adv[i]} oppConf={confs.opp[i]} />
+              caseId={entry.case_id} entry={entry} debateRank={finalRanking.indexOf(entry.case_id) + 1 || null} advConf={confs.adv[i]} oppConf={confs.opp[i]} />
           );
         })}
       </div>
@@ -470,6 +472,7 @@ const DebateVisualization = () => {
                 <div key={cid} style={{ fontSize: '0.85rem', color: 'var(--on-surface)', padding: '6px 0', borderBottom: '1px solid var(--outline-variant-ghost)', display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <span style={{ color: 'var(--agent-evaluator)', fontWeight: 700, minWidth: '24px' }}>#{i + 1}</span>
                   <span style={{ flex: 1 }}>{t.name}{t.year ? ` (${t.year})` : ''}</span>
+                  {i === 0 && <span className="chip" style={{ color: 'var(--agent-evaluator)', border: '1px solid var(--agent-evaluator)' }}>Judge's pick</span>}
                   {was >= 0 && was !== i && (
                     <span style={{ fontSize: '0.7rem', color: 'var(--secondary)' }}>was #{was + 1}</span>
                   )}

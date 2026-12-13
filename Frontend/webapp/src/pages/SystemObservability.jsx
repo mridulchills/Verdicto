@@ -6,12 +6,10 @@ const SystemObservability = () => {
   const [activeTab, setActiveTab] = useState('health');
   const [health, setHealth] = useState(null);
   const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const fetchData = async () => {
-    setLoading(true);
-    setError(null);
+  const load = async () => {
     try {
       const [h, s] = await Promise.allSettled([getHealthStatus(), getSystemStats()]);
       if (h.status === 'fulfilled') setHealth(h.value);
@@ -24,8 +22,15 @@ const SystemObservability = () => {
     }
     setLoading(false);
   };
+  const fetchData = () => {
+    setLoading(true);
+    setError(null);
+    return load();
+  };
 
-  useEffect(() => { fetchData(); }, []);
+  // Initial load: loading starts true; state is only set after the requests settle.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { load(); }, []);
 
   // Normalise any service value into { label, tone } where tone is ok | warn | bad | unknown.
   const toneOf = (val) => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Activity, Terminal, BrainCircuit, RefreshCw, Compass, Search, Combine, Scale, MessageSquare, Network, ShieldCheck, ChevronRight, Cpu, Database, Layers, Hash } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import StateCard from '../components/results/StateCard';
@@ -33,7 +33,7 @@ const ProgressDashboard = () => {
     } catch { /* ignore */ }
   };
   // Debate on/off for this run. Known from the submit options, then confirmed by the scheduler trace.
-  const [debateOption, setDebateOption] = useState(() => {
+  const [debateRequested] = useState(() => {
     if (submitOptions && typeof submitOptions.enable_debate === 'boolean') return submitOptions.enable_debate;
     try {
       const saved = localStorage.getItem('verdicto_active_debate');
@@ -51,11 +51,14 @@ const ProgressDashboard = () => {
       localStorage.setItem('verdicto_active_query', JSON.stringify(apiResult));
     }
   }, [apiResult]);
+  // Follow a changed query text (adjusted during render, not in an effect).
+  const [seenQueryText, setSeenQueryText] = useState(queryText);
+  if (queryText !== seenQueryText) {
+    setSeenQueryText(queryText);
+    if (queryText) setActiveQueryText(queryText);
+  }
   useEffect(() => {
-    if (queryText) {
-      setActiveQueryText(queryText);
-      localStorage.setItem('verdicto_active_query_text', queryText);
-    }
+    if (queryText) localStorage.setItem('verdicto_active_query_text', queryText);
   }, [queryText]);
 
   // On completion show a short "opening results" moment, then redirect (button skips the wait).
@@ -79,8 +82,10 @@ const ProgressDashboard = () => {
     // Submit only what this visit asked for (New Case passes the text in navigation state).
     if (!apiResult && queryText && activeQueryText && !submittedRef.current) {
       submittedRef.current = true; // guard against double submit (StrictMode / re-render)
-      setStartedAt(Date.now());
-      setNow(Date.now());
+      const t = Date.now();
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- records the start of the request this effect fires
+      setStartedAt(t);
+      setNow(t);
       const options = submitOptions && typeof submitOptions === 'object' ? submitOptions : {};
       queryLegalCases({ query: activeQueryText, options })
         .then(res => setApiResult(res))
@@ -88,7 +93,6 @@ const ProgressDashboard = () => {
     }
   }, [activeQueryText, apiResult, queryText, submitOptions]);
 
-  const [stage, setStage] = useState(0);
   const [pickedTab, setCenterTab] = useState(null);
   const [metaPage, setMetaPage] = useState(0);
   const META_PAGE_SIZE = 8;
@@ -133,18 +137,18 @@ const ProgressDashboard = () => {
   }, [apiResult?.query_id, apiResult?.status]);
 
   // Determine stage dynamically from live trace
-  useEffect(() => {
-    if (!apiResult?.agent_trace) return;
-    const trace = apiResult.agent_trace;
+  const stage = useMemo(() => {
+    const trace = apiResult?.agent_trace;
+    if (!trace) return 0;
     const isDone = (key) => trace[key] && trace[key].status === 'complete';
     const isRunning = (key) => trace[key] && trace[key].status === 'in_progress';
-    if (isDone('scheduler')) setStage(10);
-    else if (isDone('debate') || isRunning('evaluator')) setStage(9);
-    else if (isRunning('debate')) setStage(8);
-    else if (isDone('precedent_weighting')) setStage(7);
-    else if (isDone('retriever')) setStage(2);
-    else if (isDone('query_planner')) setStage(1);
-    else setStage(0);
+    if (isDone('scheduler')) return 10;
+    if (isDone('debate') || isRunning('evaluator')) return 9;
+    if (isRunning('debate')) return 8;
+    if (isDone('precedent_weighting')) return 7;
+    if (isDone('retriever')) return 2;
+    if (isDone('query_planner')) return 1;
+    return 0;
   }, [apiResult?.agent_trace]);
 
   // Bring the live debate into view once the first argument arrives (once, so the user can switch back).
@@ -162,24 +166,22 @@ const ProgressDashboard = () => {
     return () => { clearTimeout(t0); clearInterval(t); };
   }, [isFinished]);
 
+  // Debate on/off: the scheduler trace confirms what the submit options asked for.
+  const traceDebate = apiResult?.agent_trace?.scheduler?.details?.debate_enabled;
+  const debateOption = typeof traceDebate === 'boolean' ? traceDebate : debateRequested;
   // Remember whether debate was requested so a page reload still knows
   useEffect(() => {
     if (debateOption != null) {
       try { localStorage.setItem('verdicto_active_debate', String(debateOption)); } catch { /* ignore */ }
     }
   }, [debateOption]);
-  useEffect(() => {
-    const d = apiResult?.agent_trace?.scheduler?.details?.debate_enabled;
-    if (typeof d === 'boolean') setDebateOption(d);
-  }, [apiResult?.agent_trace]);
 
   // Collect each evaluator result as the scheduler works through passes
-  useEffect(() => {
-    const ev = apiResult?.agent_trace?.evaluator;
-    if (ev?.status !== 'complete' || typeof ev.details?.confidence !== 'number') return;
+  const ev = apiResult?.agent_trace?.evaluator;
+  if (ev?.status === 'complete' && typeof ev.details?.confidence === 'number') {
     const sig = `${ev.details.confidence}|${ev.latency_ms}`;
-    setLivePasses(prev => (prev.some(p => p.sig === sig) ? prev : [...prev, { sig, confidence: ev.details.confidence }]));
-  }, [apiResult?.agent_trace?.evaluator]);
+    if (!livePasses.some(p => p.sig === sig)) setLivePasses(prev => [...prev, { sig, confidence: ev.details.confidence }]);
+  }
 
   // auto scroll logs
   useEffect(() => {
