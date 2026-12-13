@@ -45,6 +45,11 @@ def _get_http_client() -> httpx.AsyncClient:
     return _http_client
 
 
+# Default output cap, and how long Ollama keeps the model loaded after a call.
+DEFAULT_MAX_TOKENS = 1024
+KEEP_ALIVE = "30m"
+
+
 class _UsageStats:
     """Track token usage across calls."""
 
@@ -122,9 +127,17 @@ class GeminiClient:
         model: str = "flash",
         response_schema: dict[str, Any] | None = None,
         temperature: float = 0.2,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+        json_mode: bool = False,
     ) -> str:
         """
         Generate text from Ollama. Returns parsed text response.
+
+        max_tokens caps generated tokens (Ollama num_predict). Generation time
+        is almost entirely proportional to output length, so callers that need
+        a short answer should pass a small cap.
+        json_mode=True asks Ollama to constrain output to valid JSON
+        (response_schema is still honoured and implies it).
         Callers should wrap with asyncio.wait_for() for deadline control.
         """
         self._check_circuit()
@@ -137,12 +150,13 @@ class GeminiClient:
                 "model": settings.ollama_model,
                 "prompt": prompt,
                 "stream": False,
+                "keep_alive": KEEP_ALIVE,  # keep the model resident between calls
                 "options": {
                     "temperature": temperature,
-                    "num_predict": 1024,   # cap output tokens — prevents runaway generation
+                    "num_predict": max_tokens,  # cap output tokens — prevents runaway generation
                 },
             }
-            if response_schema is not None:
+            if json_mode or response_schema is not None:
                 payload["format"] = "json"
 
             http = _get_http_client()

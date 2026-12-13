@@ -17,27 +17,19 @@ from app.core.gemini_client import get_gemini_client
 
 logger = structlog.get_logger()
 
-QUERY_PLANNER_PROMPT = """You are an expert Indian Supreme Court legal researcher and query analyst.
-
-Given the following legal query or case description, analyze it and produce a structured JSON response.
+QUERY_PLANNER_PROMPT = """You are an expert Indian Supreme Court legal researcher.
 
 Legal Query:
 {query}
 
-You must respond with ONLY a JSON object containing:
-{{
-  "legal_domain": "one of: constitutional, civil, criminal, tax, labour, commercial, environmental, family, property, arbitration, administrative, general",
-  "extracted_issues": ["list of specific legal issues/questions raised"],
-  "extracted_facts": "summary of key factual elements",
-  "target_outcome": "what outcome the querier seems to be looking for",
-  "temporal_hint": "one of: recent, historical, any",
-  "reformulated_queries": ["2-3 alternative search queries that capture different angles of the same legal issue"],
-  "confidence": 0.0 to 1.0
-}}
-
-Be specific to Indian law. Identify relevant Acts, Articles, and Sections where possible.
-Respond with ONLY the JSON, no other text.
+Respond with ONLY this JSON, nothing else. Be terse.
+{{"legal_domain": "one of: constitutional, civil, criminal, tax, labour, commercial, environmental, family, property, arbitration, administrative, general",
+ "extracted_issues": ["at most 3 legal issues, each under 12 words"],
+ "reformulated_queries": ["2 alternative search queries, each under 15 words"]}}
 """
+
+# Output cap: the trimmed JSON is ~100-150 tokens; generation time scales with it.
+PLANNER_MAX_TOKENS = 220
 
 
 class QueryPlannerAgent(BaseAgent):
@@ -70,6 +62,8 @@ class QueryPlannerAgent(BaseAgent):
                 prompt,
                 model="flash",
                 temperature=0.1,
+                max_tokens=PLANNER_MAX_TOKENS,
+                json_mode=True,
             )
 
             # Clean the response of potential markdown formatting and think blocks
@@ -91,18 +85,30 @@ class QueryPlannerAgent(BaseAgent):
             
             # Parse the JSON response
             parsed = json.loads(cleaned_response)
+            if not isinstance(parsed, dict):
+                raise json.JSONDecodeError("expected a JSON object", cleaned_response, 0)
 
+            issues = parsed.get("extracted_issues") or []
+            issues = [str(i) for i in issues][:3] if isinstance(issues, list) else []
+            reformulated = parsed.get("reformulated_queries") or []
+            reformulated = [str(q) for q in reformulated][:2] if isinstance(reformulated, list) else []
+            # The trimmed schema has no self-reported confidence; keep the field
+            # (trace + API read it) at the neutral value used before.
+            try:
+                confidence = float(parsed.get("confidence", 0.5))
+            except (TypeError, ValueError):
+                confidence = 0.5
 
             return {
                 "query_id": query_id,
                 "original_query": query,
                 "legal_domain": parsed.get("legal_domain", "general"),
-                "extracted_issues": parsed.get("extracted_issues", []),
-                "extracted_facts": parsed.get("extracted_facts", ""),
+                "extracted_issues": issues,
+                "extracted_facts": parsed.get("extracted_facts", query),
                 "target_outcome": parsed.get("target_outcome", ""),
                 "temporal_hint": parsed.get("temporal_hint", "any"),
-                "reformulated_queries": parsed.get("reformulated_queries", []),
-                "confidence": float(parsed.get("confidence", 0.5)),
+                "reformulated_queries": reformulated,
+                "confidence": confidence,
             }
 
         except json.JSONDecodeError as e:
