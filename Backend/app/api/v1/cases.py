@@ -14,14 +14,34 @@ from app.core.database import get_db
 from app.core.faiss_index import get_faiss_index
 from app.core.gemini_client import get_gemini_client
 from app.models.case import Case, Citation
+from pydantic import BaseModel, Field
 from app.models.query import CaseDetailResponse, SimilarCaseResponse
 
 logger = structlog.get_logger()
 router = APIRouter()
 
 
-@router.get("/cases/{case_id}", response_model=CaseDetailResponse)
-async def get_case_detail(case_id: str, db: AsyncSession = Depends(get_db)) -> CaseDetailResponse:
+class CaseDetailFull(CaseDetailResponse):
+    """CaseDetailResponse plus the segments grouped and the outgoing-citation count."""
+
+    cites_count: int = 0
+    segments: dict[str, str | None] = Field(default_factory=dict)
+
+
+class CitedCase(BaseModel):
+    case_id: str
+    title: str
+    year: int
+
+
+class CaseCitationsResponse(BaseModel):
+    case_id: str
+    cites: list[CitedCase] = Field(default_factory=list)
+    cited_by: list[CitedCase] = Field(default_factory=list)
+
+
+@router.get("/cases/{case_id}", response_model=CaseDetailFull)
+async def get_case_detail(case_id: str, db: AsyncSession = Depends(get_db)) -> CaseDetailFull:
     """Retrieve full details of a single case."""
     stmt = select(Case).where(Case.case_id == case_id)
     result = await db.execute(stmt)
@@ -32,14 +52,42 @@ async def get_case_detail(case_id: str, db: AsyncSession = Depends(get_db)) -> C
     cite_stmt = select(func.count()).where(Citation.cited_case_id == case_id)
     cite_result = await db.execute(cite_stmt)
     cite_count = cite_result.scalar() or 0
+    cites_count = (await db.execute(
+        select(func.count()).where(Citation.citing_case_id == case_id))).scalar() or 0
 
-    return CaseDetailResponse(
+    return CaseDetailFull(
+        cites_count=cites_count,
+        segments={"facts": case.facts_text, "issues": case.issues_text,
+                  "reasoning": case.reasoning_text, "outcome": case.outcome_text},
         case_id=case.case_id, title=case.title, year=case.year, bench=case.bench,
         petitioner=case.petitioner, respondent=case.respondent,
         decision_date=str(case.decision_date) if case.decision_date else None,
         disposal_nature=case.disposal_nature, acts_sections=case.acts_sections or [],
         citation=case.citation, facts_text=case.facts_text, issues_text=case.issues_text,
         reasoning_text=case.reasoning_text, outcome_text=case.outcome_text, citation_count=cite_count)
+
+
+@router.get("/cases/{case_id}/citations", response_model=CaseCitationsResponse)
+async def get_case_citations(case_id: str, db: AsyncSession = Depends(get_db)) -> CaseCitationsResponse:
+    """In-corpus citation edges in both directions, with titles and years."""
+    exists = (await db.execute(select(Case.case_id).where(Case.case_id == case_id))).scalar_one_or_none()
+    if exists is None:
+        raise HTTPException(status_code=404, detail={"error": {"code": "CASE_NOT_FOUND", "message": f"Case {case_id} not found"}})
+
+    cites = (await db.execute(
+        select(Case.case_id, Case.title, Case.year)
+        .join(Citation, Citation.cited_case_id == Case.case_id)
+        .where(Citation.citing_case_id == case_id, Case.case_id != case_id)
+        .order_by(Case.year.desc(), Case.case_id))).fetchall()
+    cited_by = (await db.execute(
+        select(Case.case_id, Case.title, Case.year)
+        .join(Citation, Citation.citing_case_id == Case.case_id)
+        .where(Citation.cited_case_id == case_id, Case.case_id != case_id)
+        .order_by(Case.year.desc(), Case.case_id))).fetchall()
+    return CaseCitationsResponse(
+        case_id=case_id,
+        cites=[CitedCase(case_id=r[0], title=r[1], year=r[2]) for r in cites],
+        cited_by=[CitedCase(case_id=r[0], title=r[1], year=r[2]) for r in cited_by])
 
 
 @router.get("/cases/{case_id}/similar", response_model=list[SimilarCaseResponse])

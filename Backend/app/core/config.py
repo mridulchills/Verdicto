@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     gemini_model_pro: str = "gemini-2.5-pro"
     
     # ── Ollama Models (Local Fallback/Override) ───────────────────────────
-    ollama_model: str = "deepseek-r1:8b"
+    ollama_model: str = "qwen2.5:7b-instruct"
     ollama_url: str = "http://host.docker.internal:11434"
     
     # ── Embedding Models ──────────────────────────────────────────────────
