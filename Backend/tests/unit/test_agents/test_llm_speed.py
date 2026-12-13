@@ -68,7 +68,7 @@ async def test_debate_concurrent_capped_with_titles():
     assert [e["title"] for e in entries] == ["Case 0", "Case 1", "Case 2"]
     assert result["final_ranking"] == ["c2", "c0", "c1"]
     assert all(kw["json_mode"] for kw in kwargs_seen)
-    assert sorted(kw["max_tokens"] for kw in kwargs_seen) == [120, 150, 150, 150, 170, 170, 170]
+    assert sorted(kw["max_tokens"] for kw in kwargs_seen) == [150, 150, 150, 170, 170, 170, 220]
 
 
 @pytest.mark.asyncio
