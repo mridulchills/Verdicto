@@ -10,6 +10,7 @@ Up to min(settings.scheduler_max_iterations, 5) passes: the initial one plus at 
 one attempt at each of the four remedies.
 """
 from __future__ import annotations
+import re
 import time
 from typing import Any
 import structlog
@@ -19,7 +20,7 @@ from app.agents.query_planner import QueryPlannerAgent
 from app.agents.retriever import RetrieverAgent
 from app.agents.precedent_weighter import PrecedentWeighterAgent
 from app.agents.debate import DebateAgent
-from app.agents.evaluator import SIGNAL_WEIGHTS, EvaluatorAgent
+from app.agents.evaluator import SIGNAL_WEIGHTS, EvaluatorAgent, matched_issues_for_case
 from app.core.config import get_settings
 from app.core.exceptions import AgentError
 
@@ -65,6 +66,114 @@ _REWEIGHT_OVERRIDES = {
     "recency": 0.15,
     "domain_match": 0.15,
 }
+
+
+def _monotone_non_increasing(scores: list[float]) -> list[float]:
+    """Least-squares non-increasing fit (pool-adjacent-violators).
+
+    Safety net for any inversion left after the debate adjustment (e.g. a re-weighted
+    pass that put a debated case above a higher-scored undebated one). Showing 0.62
+    above 0.81 would contradict the order, and a floor or inflating one case would invent
+    evidence, so a run of cases whose scores contradict their order are tied at their
+    mean: nothing exceeds what any case earned. Already-ordered scores are unchanged.
+    """
+    blocks: list[list[float]] = []          # [sum, count]
+    for v in scores:
+        blocks.append([float(v), 1])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] < blocks[-1][0] / blocks[-1][1]:
+            tail = blocks.pop()
+            blocks[-1][0] += tail[0]
+            blocks[-1][1] += tail[1]
+    out: list[float] = []
+    for total, count in blocks:
+        out.extend([total / count] * int(count))
+    return out
+
+
+def _apply_debate_to_scores(scores: list[float], head_n: int) -> list[float]:
+    """Apply the debate's verdict as a score adjustment.
+
+    The first `head_n` cases are the debated ones, already in the debate's order. They
+    are re-scored by slot: the debate's top pick takes the highest score earned by the
+    debated group, the next pick the next highest, and so on. So a case the debate
+    promoted takes the score of the slot it moved into (and a demoted one the slot it
+    fell to); the group's set of scores is unchanged, nothing is invented, and the
+    scores now decrease with rank. Scores outside the debated group are untouched.
+    """
+    if head_n < 2:
+        return list(scores)
+    return sorted(scores[:head_n], reverse=True) + list(scores[head_n:])
+
+
+def _debated_first(ranked_cases: list[dict[str, Any]],
+                   final_ranking: list[str]) -> list[dict[str, Any]]:
+    """Order the debated cases first, in the debate's order; keep the rest in place.
+
+    Re-running the weighter (reweight/rewiden) re-sorts the whole list and would push the
+    debated cases out of the shown top-k, leaving results with no debate text. The debate
+    ran once and its verdict still stands, so later passes keep it on top. Debated cases
+    that the new pass no longer retrieved are simply absent — never re-inserted.
+    """
+    if not final_ranking:
+        return ranked_cases
+    case_map = {c["case_id"]: c for c in ranked_cases}
+    head = [case_map[cid] for cid in final_ranking if cid in case_map]
+    head_ids = {c["case_id"] for c in head}
+    return head + [c for c in ranked_cases if c["case_id"] not in head_ids]
+
+
+# Evaluator signal name -> the short name used in the API's confidence object.
+_API_SIGNALS = {
+    "decisiveness": "ranking_decisiveness",
+    "agreement": "channel_agreement",
+    "coverage": "issue_coverage",
+    "consensus": "debate_consensus",
+}
+
+
+def confidence_from_trace(trace: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Build the API `confidence` object (contract C2) from a stored agent trace.
+
+    Describes the BEST pass — the one whose results are returned. Runs stored before the
+    scheduler recorded best_pass/best_signals are handled by deriving them from
+    iteration_history; None is returned when the trace has no finished scheduler entry.
+    """
+    details = ((trace or {}).get("scheduler") or {}).get("details") or {}
+    history = details.get("iteration_history") or []
+    value = details.get("best_confidence")
+    if value is None and not history:
+        return None
+    if value is None:
+        value = max(float(h.get("confidence") or 0.0) for h in history)
+
+    best_pass = details.get("best_pass")
+    signals_src = details.get("best_signals")
+    if best_pass is None and history:
+        # The scheduler keeps the FIRST pass reaching the maximum (strict >).
+        top = max(history, key=lambda h: float(h.get("confidence") or 0.0))
+        best_pass = top.get("iteration")
+        if signals_src is None:
+            signals_src = top.get("signals")
+    if signals_src is None:
+        for h in history:
+            if h.get("iteration") == best_pass:
+                signals_src = h.get("signals")
+    signals_src = signals_src or {}
+
+    trajectory = details.get("confidence_trajectory")
+    if trajectory is None:
+        trajectory = [h.get("confidence") for h in history]
+    passes = details.get("iterations") or len(history) or None
+    return {
+        "value": round(float(value), 4),
+        "threshold": settings.confidence_threshold,
+        "converged": bool(details.get("converged", False)),
+        "passes": passes,
+        "best_pass": best_pass,
+        "signals": {api: (None if signals_src.get(src) is None else float(signals_src[src]))
+                    for api, src in _API_SIGNALS.items()},
+        "trajectory": [float(v) for v in trajectory if v is not None],
+    }
 
 
 def _diagnose(eval_result: dict[str, Any], tried: set[str],
@@ -162,6 +271,8 @@ class SchedulerAgent(BaseAgent):
             best_eval: dict[str, Any] = {}
             best_debate: dict[str, Any] = {}
             best_confidence = -1.0
+            best_iteration = 0
+            best_eval_trace: dict[str, Any] = {}
 
             # Adaptive-scheduling state, carried across iterations.
             retrieval_result: dict[str, Any] = {}
@@ -271,6 +382,10 @@ class SchedulerAgent(BaseAgent):
                     await _callback()
 
                     ranked_cases = weight_result.get("ranked_cases", [])
+                    # A pass that does not re-run the debate must not lose its verdict.
+                    if "debate" not in stages and debate_result:
+                        ranked_cases = _debated_first(
+                            ranked_cases, debate_result.get("final_ranking", []))
 
                 # ── Step 4: Debate ─────────────────────────────────────────
                 # Runs on the first pass, and again only if the evaluator reports the
@@ -310,6 +425,13 @@ class SchedulerAgent(BaseAgent):
                             "disagreement_flags": [],
                         }
                     debate_ms = _ms(t0)
+
+                    # Let consumers show case names instead of raw ids.
+                    _titles = {c["case_id"]: c.get("title") for c in ranked_cases}
+                    for _round in debate_result.get("debate_rounds", []):
+                        for _entry in _round.get("entries", []):
+                            if not _entry.get("title"):
+                                _entry["title"] = _titles.get(_entry.get("case_id"))
 
                     trace["debate"] = {
                         "agent_name": "debate",
@@ -378,8 +500,10 @@ class SchedulerAgent(BaseAgent):
                         "confidence": eval_result.get("confidence"),
                         "needs_refinement": eval_result.get("needs_refinement"),
                         "signals_missing": eval_result.get("signals_missing", []),
+                        "iteration": iteration,
                     },
                 }
+                this_pass_trace = trace["evaluator"]
                 await _callback()
 
                 confidence = float(eval_result.get("confidence", 0.0) or 0.0)
@@ -396,6 +520,8 @@ class SchedulerAgent(BaseAgent):
                 # worse, and when it does we must not ship the degraded ranking.
                 if confidence > best_confidence:
                     best_confidence = confidence
+                    best_iteration = iteration
+                    best_eval_trace = this_pass_trace
                     best_result = {"ranked_cases": ranked_cases}
                     best_eval = eval_result
                     best_debate = debate_result
@@ -428,6 +554,12 @@ class SchedulerAgent(BaseAgent):
 
             elapsed_ms = _ms(pipeline_start)
 
+            # The trace must describe the pass whose results are returned, not whichever
+            # pass happened to run last.
+            if best_eval_trace:
+                trace["evaluator"] = {**best_eval_trace, "details": {
+                    **best_eval_trace["details"], "best_pass": True}}
+
             trace["scheduler"] = {
                 "agent_name": "scheduler",
                 "status": "complete",
@@ -447,6 +579,9 @@ class SchedulerAgent(BaseAgent):
                     "confidence_gain": (round(history[-1]["confidence"] - history[0]["confidence"], 4)
                                         if len(history) > 1 else 0.0),
                     "best_confidence": round(best_confidence, 4) if best_confidence >= 0 else 0.0,
+                    "best_pass": best_iteration or None,
+                    "best_signals": best_eval.get("signals") or {},
+                    "threshold": settings.confidence_threshold,
                     "converged": bool(best_eval and not best_eval.get("needs_refinement", False)),
                     # Per-query LLM cost, as a delta against the pipeline-start snapshot.
                     # Read back by scripts/eval/trace_stats.py (Q37).
@@ -481,22 +616,33 @@ class SchedulerAgent(BaseAgent):
             rrf_min = min(rrf_vals) if rrf_vals else 0.0
             rrf_range = rrf_max - rrf_min if rrf_max != rrf_min else 1.0
 
-            for rank, case in enumerate(ranked, start=1):
+            # final_score is the score the ranker itself ordered the list by — the
+            # weighter's authority_score, which already folds in query alignment — so
+            # score and rank can never disagree for a reason other than the debate.
+            # There are no artificial floors. The debate's verdict is then applied as an
+            # explicit score adjustment (see _apply_debate_to_scores), and any residual
+            # inversion is tied rather than hidden (see _monotone_non_increasing).
+            norm_rrfs: list[float] = []
+            for case in ranked:
                 raw_rrf = case.get("rrf_score", 0) or 0
                 # Normalize RRF to [0.5, 1.0] range — top result gets 1.0, last gets 0.5
-                norm_rrf = 0.5 + 0.5 * (raw_rrf - rrf_min) / rrf_range
+                norm_rrfs.append(0.5 + 0.5 * (raw_rrf - rrf_min) / rrf_range)
+            debated_ids = set(best_debate.get("final_ranking") or [])
+            head_n = 0
+            while head_n < len(ranked) and ranked[head_n].get("case_id") in debated_ids:
+                head_n += 1
+            final_scores = _monotone_non_increasing(_apply_debate_to_scores(
+                [min(1.0, max(0.0, c.get("authority_score", 0) or 0)) for c in ranked], head_n))
+            issues_for_match = plan_result.get("extracted_issues", [])
+
+            for rank, case in enumerate(ranked, start=1):
+                norm_rrf = norm_rrfs[rank - 1]
                 auth = case.get("authority_score", 0) or 0
-                # final_score: 50% semantic relevance + 30% legal authority + 20% recency/domain
-                final = 0.5 * norm_rrf + 0.3 * auth + 0.2 * norm_rrf
-                # Ensure minimum floor of 0.65 for top-ranked results
-                if rank <= 3:
-                    final = max(final, 0.65 + (3 - rank) * 0.05)
-                final = min(1.0, final)
+                final = final_scores[rank - 1]
 
                 # Clean title
                 raw_title = (case.get("title", "") or "").strip()
-                import re as _re
-                clean_title = _re.sub(r"\s+", " ", raw_title).strip()
+                clean_title = re.sub(r"\s+", " ", raw_title).strip()
                 if not clean_title or len(clean_title) < 5:
                     clean_title = f"Case {case.get('case_id', '')}"
 
@@ -521,8 +667,7 @@ class SchedulerAgent(BaseAgent):
                 # Issues from this case
                 case_issues_text = (case.get("issues_text", "") or "").strip()
                 # Extract first 2 sentences as precedent issues
-                import re as _re2
-                sentences = _re2.split(r'(?<=[.?])\s+', case_issues_text)
+                sentences = re.split(r'(?<=[.?])\s+', case_issues_text)
                 precedent_issues = [s.strip() for s in sentences[:3] if len(s.strip()) > 20]
 
                 results.append({
@@ -537,7 +682,8 @@ class SchedulerAgent(BaseAgent):
                     "relevance_score": round(norm_rrf, 4),
                     "authority_score": round(auth, 4),
                     "final_score": round(final, 4),
-                    "matched_issues": plan_result.get("extracted_issues", [])[:3],
+                    "score_components": case.get("score_components"),
+                    "matched_issues": matched_issues_for_case(issues_for_match, case),
                     "snippet": snippet,
                     # Rich fields for the modal
                     "ratio_decidendi": ratio_decidendi,

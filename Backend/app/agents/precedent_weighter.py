@@ -45,7 +45,7 @@ class PrecedentWeighterAgent(BaseAgent):
     async def _meta(self, ids: list[str]) -> dict[str, dict]:
         if not self._db or not ids: return {}
         r = await self._db.execute(select(Case).where(Case.case_id.in_(ids)))
-        return {c.case_id: {"title": c.title, "year": c.year, "bench": c.bench, "decision_date": c.decision_date, "facts_text": c.facts_text or "", "issues_text": c.issues_text or "", "disposal_nature": c.disposal_nature, "acts_sections": c.acts_sections or [], "citation": c.citation} for c in r.scalars().all()}
+        return {c.case_id: {"title": c.title, "year": c.year, "bench": c.bench, "decision_date": c.decision_date, "facts_text": c.facts_text or "", "issues_text": c.issues_text or "", "disposal_nature": c.disposal_nature, "acts_sections": c.acts_sections or [], "citation": c.citation, "reasoning_text": c.reasoning_text or "", "outcome_text": c.outcome_text or ""} for c in r.scalars().all()}
 
     async def _cites(self, ids: list[str]) -> dict[str, int]:
         if not self._db or not ids: return {}
@@ -80,6 +80,10 @@ class PrecedentWeighterAgent(BaseAgent):
                 for s in scored:
                     nc = _norm(s["cite_count"], mn_c, mx_c)
                     nf = _norm(s["factual_alignment"], mn_f, mx_f)
+                    # The five components exactly as they enter the authority score, each in
+                    # [0,1]: citation/factual are min-max normalised across this candidate
+                    # pool, bench/recency/domain are already absolute scores.
+                    s["score_components"] = {"citation": round(nc, 4), "bench": round(s["raw_bench"], 4), "recency": round(s["raw_recency"], 4), "domain": round(s["domain_score"], 4), "factual": round(nf, 4)}
                     s["authority_score"] = round(min(1.0, weights["citation_count"]*nc + weights["bench_size"]*s["raw_bench"] + weights["recency"]*s["raw_recency"] + weights["factual_alignment"]*nf + weights["domain_match"]*s["domain_score"]), 4)
             scored.sort(key=lambda x: x.get("authority_score", 0), reverse=True)
             return {"query_id": qid, "ranked_cases": scored[:20], "reranked_count": min(20, len(scored)), "weights_used": weights}
