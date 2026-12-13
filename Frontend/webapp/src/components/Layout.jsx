@@ -2,32 +2,72 @@ import React, { useState, useEffect } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
-import { Search, Map, Cpu, FileText } from 'lucide-react';
+import { Map, Cpu, FileText, Activity, MessageSquare, FolderArchive, Clock } from 'lucide-react';
+import { listQueries } from '../lib/apiClient';
 import '../index.css';
 
-const CommandPalette = ({ isOpen, onClose }) => {
-  if (!isOpen) return null;
+const NAV_ENTRIES = [
+  { label: 'New Analysis', to: '/', icon: FileText, color: 'var(--tertiary)' },
+  { label: 'Active Jobs', to: '/progress', icon: Activity, color: 'var(--agent-planner)' },
+  { label: 'Results Dashboard', to: '/results', icon: Map, color: 'var(--agent-weighting)' },
+  { label: 'Debate Explorer', to: '/debate', icon: MessageSquare, color: 'var(--agent-debate)' },
+  { label: 'Past Cases', to: '/past-cases', icon: FolderArchive, color: 'var(--tertiary)' },
+  { label: 'System Observability', to: '/system', icon: Cpu, color: 'var(--agent-scheduler)' },
+];
+
+const truncate = (t, n = 90) => (t && t.length > n ? `${t.slice(0, n - 1)}…` : t);
+
+const CommandPalette = ({ isOpen, onClose }) => (isOpen ? <PaletteBody onClose={onClose} /> : null);
+
+// Mounted only while open, so its filter and recent list reset every time.
+const PaletteBody = ({ onClose }) => {
   const navigate = useNavigate();
+  const [filter, setFilter] = useState('');
+  const [recent, setRecent] = useState(null); // null = loading, [] = none/unavailable
+
+  useEffect(() => {
+    let alive = true;
+    listQueries({ limit: 8 })
+      .then(res => { if (alive) setRecent(Array.isArray(res?.queries) ? res.queries.filter(q => q.status === 'complete') : []); })
+      .catch(() => { if (alive) setRecent([]); });
+    return () => { alive = false; };
+  }, []);
+
+  const needle = filter.trim().toLowerCase();
+  const navItems = NAV_ENTRIES.filter(e => !needle || e.label.toLowerCase().includes(needle));
+  const recentItems = (recent || []).filter(q => !needle || (q.query_text || '').toLowerCase().includes(needle));
 
   return (
     <div className="cmd-k-overlay" onClick={onClose}>
       <div className="cmd-k-palette" onClick={e => e.stopPropagation()}>
-        <input 
+        <input
           autoFocus
-          className="cmd-k-input" 
-          placeholder="Search cases, agents, logs, actions..." 
+          className="cmd-k-input"
+          placeholder="Go to a page or open a recent analysis..."
+          value={filter}
+          onChange={e => setFilter(e.target.value)}
         />
-        <div style={{ paddingBottom: '1rem', maxHeight: '300px', overflowY: 'auto' }}>
-          <div className="cmd-k-category">Actions</div>
-          <div className="cmd-k-item" onClick={() => { navigate('/'); onClose(); }}><FileText size={16} style={{ color: 'var(--tertiary)' }}/> New Analysis</div>
-          <div className="cmd-k-item"><Search size={16} style={{ color: 'var(--tertiary)' }}/> Search corpus across SDNY</div>
-          
-          <div className="cmd-k-category">Logs & Agents</div>
-          <div className="cmd-k-item" onClick={() => { navigate('/system'); onClose(); }}><Cpu size={16} style={{ color: 'var(--agent-debate)' }}/> Debate Agent Logs</div>
-          <div className="cmd-k-item" onClick={() => { navigate('/system'); onClose(); }}><Cpu size={16} style={{ color: 'var(--agent-scheduler)' }}/> Scheduler Decision Trace</div>
+        <div style={{ paddingBottom: '1rem', maxHeight: '340px', overflowY: 'auto' }}>
+          {navItems.length > 0 && <div className="cmd-k-category">Go to</div>}
+          {navItems.map(({ label, to, icon, color }) => (
+            <div key={to} className="cmd-k-item" onClick={() => { navigate(to); onClose(); }}>
+              {React.createElement(icon, { size: 16, style: { color } })} {label}
+            </div>
+          ))}
 
-          <div className="cmd-k-category">Recent Cases</div>
-          <div className="cmd-k-item selected" onClick={() => { navigate('/results'); onClose(); }}><Map size={16} style={{ color: 'var(--agent-weighting)' }}/> Case #91B (Torts vs Logistics) - 88% Confidence</div>
+          <div className="cmd-k-category">Recent analyses</div>
+          {recent === null && <div className="cmd-k-item" style={{ opacity: 0.6, cursor: 'default' }}>Loading...</div>}
+          {recent !== null && recentItems.length === 0 && (
+            <div className="cmd-k-item" style={{ opacity: 0.6, cursor: 'default' }}>
+              {needle ? 'No matching analyses' : 'No completed analyses yet'}
+            </div>
+          )}
+          {recentItems.map(q => (
+            <div key={q.query_id} className="cmd-k-item" title={q.query_text}
+              onClick={() => { navigate('/results', { state: { queryId: q.query_id } }); onClose(); }}>
+              <Clock size={16} style={{ color: 'var(--agent-weighting)', flexShrink: 0 }}/> {truncate(q.query_text)}
+            </div>
+          ))}
         </div>
       </div>
     </div>

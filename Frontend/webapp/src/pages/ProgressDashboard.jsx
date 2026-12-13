@@ -1,13 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Activity, Terminal, BrainCircuit, RefreshCw, Compass, Search, Combine, Scale, MessageSquare, Network, ShieldCheck, ChevronRight, Cpu, Database, Layers, Hash } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { queryLegalCases } from '../lib/apiClient';
+import { queryLegalCases, getQueryStatus, getQuery, getSystemStats } from '../lib/apiClient';
 
 const ProgressDashboard = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const queryResult = location?.state?.queryResult;
   const queryText = location?.state?.queryText || '';
+  const submitOptions = location?.state?.options;
   
   // Restore from localStorage if navigating back without state
   const [apiResult, setApiResult] = useState(() => {
@@ -22,6 +23,19 @@ const ProgressDashboard = () => {
     return localStorage.getItem('verdicto_active_query_text') || '';
   });
   const [apiError, setApiError] = useState(null);
+  // Debate on/off for this run. Known from the submit options, then confirmed by the scheduler trace.
+  const [debateOption, setDebateOption] = useState(() => {
+    if (submitOptions && typeof submitOptions.enable_debate === 'boolean') return submitOptions.enable_debate;
+    try {
+      const saved = localStorage.getItem('verdicto_active_debate');
+      return saved == null ? null : saved === 'true';
+    } catch { return null; }
+  });
+  const submittedRef = useRef(false);
+  const [startedAt, setStartedAt] = useState(null);
+  const [now, setNow] = useState(0);
+  const [medianMs, setMedianMs] = useState(null);
+  const [livePasses, setLivePasses] = useState([]);
 
   // Persist active query to localStorage whenever it changes
   useEffect(() => {
@@ -42,11 +56,10 @@ const ProgressDashboard = () => {
       const timer = setTimeout(async () => {
         // Fetch the final results using getQuery just in case
         try {
-            const { getQuery } = await import('../lib/apiClient');
             const finalResult = await getQuery(apiResult.query_id);
             localStorage.removeItem('verdicto_active_query');
             navigate('/results', { state: { queryResult: finalResult, queryText: activeQueryText } });
-        } catch (e) {
+        } catch {
             localStorage.removeItem('verdicto_active_query');
             navigate('/results', { state: { queryResult: apiResult, queryText: activeQueryText } });
         }
@@ -56,10 +69,14 @@ const ProgressDashboard = () => {
   }, [apiResult?.status, apiResult?.query_id, activeQueryText, navigate]);
 
   useEffect(() => {
-    if (!apiResult && activeQueryText) {
-      queryLegalCases({ query: activeQueryText })
+    if (!apiResult && activeQueryText && !submittedRef.current) {
+      submittedRef.current = true; // guard against double submit (StrictMode / re-render)
+      setStartedAt(Date.now());
+      setNow(Date.now());
+      const options = submitOptions && typeof submitOptions === 'object' ? submitOptions : {};
+      queryLegalCases({ query: activeQueryText, options })
         .then(res => setApiResult(res))
-        .catch(err => setApiError(err.message));
+        .catch(err => { submittedRef.current = false; setApiError(err.message); });
     }
   }, [activeQueryText, apiResult]);
 
@@ -71,11 +88,10 @@ const ProgressDashboard = () => {
 
   // Poll backend status every 1.5 seconds
   useEffect(() => {
-    if (!apiResult?.query_id || apiResult.status === 'complete') return;
+    if (!apiResult?.query_id || apiResult.status === 'complete' || apiResult.status === 'failed') return;
     
     const interval = setInterval(async () => {
       try {
-        const { getQueryStatus } = await import('../lib/apiClient');
         const statusData = await getQueryStatus(apiResult.query_id);
         
         // Merge trace updates into the component state
@@ -83,14 +99,22 @@ const ProgressDashboard = () => {
           ...prev,
           status: statusData.status,
           processing_time_ms: statusData.processing_time_ms,
+          created_at: statusData.created_at || prev?.created_at,
+          confidence: statusData.confidence || prev?.confidence,
           agent_trace: statusData.agent_trace || prev?.agent_trace
         }));
+        setApiError(null);
 
         if (statusData.status === 'complete' || statusData.status === 'failed') {
           clearInterval(interval);
         }
       } catch (err) {
         console.error("Polling error:", err);
+        if (err?.code === 'QUERY_NOT_FOUND') {
+          clearInterval(interval);
+          localStorage.removeItem('verdicto_active_query');
+          setApiError('This analysis is no longer available. Start a new one from New Case Analysis.');
+        }
       }
     }, 1500);
     
@@ -111,6 +135,44 @@ const ProgressDashboard = () => {
     else if (isDone('query_planner')) setStage(1);
     else setStage(0);
   }, [apiResult?.agent_trace]);
+
+  const isFinished = apiResult?.status === 'complete' || apiResult?.status === 'failed';
+
+  // Live elapsed clock (ticks once a second while the run is in flight)
+  useEffect(() => {
+    if (isFinished) return;
+    const t0 = setTimeout(() => { setNow(Date.now()); setStartedAt(v => v ?? Date.now()); }, 0);
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => { clearTimeout(t0); clearInterval(t); };
+  }, [isFinished]);
+
+  // Typical run time from past runs (C4 runs.median_ms) — optional
+  useEffect(() => {
+    let alive = true;
+    getSystemStats()
+      .then(st => { if (alive && typeof st?.runs?.median_ms === 'number' && st.runs.median_ms > 0) setMedianMs(st.runs.median_ms); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  // Remember whether debate was requested so a page reload still knows
+  useEffect(() => {
+    if (debateOption != null) {
+      try { localStorage.setItem('verdicto_active_debate', String(debateOption)); } catch { /* ignore */ }
+    }
+  }, [debateOption]);
+  useEffect(() => {
+    const d = apiResult?.agent_trace?.scheduler?.details?.debate_enabled;
+    if (typeof d === 'boolean') setDebateOption(d);
+  }, [apiResult?.agent_trace]);
+
+  // Collect each evaluator result as the scheduler works through passes
+  useEffect(() => {
+    const ev = apiResult?.agent_trace?.evaluator;
+    if (ev?.status !== 'complete' || typeof ev.details?.confidence !== 'number') return;
+    const sig = `${ev.details.confidence}|${ev.latency_ms}`;
+    setLivePasses(prev => (prev.some(p => p.sig === sig) ? prev : [...prev, { sig, confidence: ev.details.confidence }]));
+  }, [apiResult?.agent_trace?.evaluator]);
 
   // auto scroll logs
   useEffect(() => {
@@ -137,14 +199,6 @@ const ProgressDashboard = () => {
     scheduler: 'SCHEDULER',
   };
 
-  // Build real latency labels from live trace
-  const getAgentTime = (traceKey) => {
-    const entry = apiResult?.agent_trace?.[traceKey];
-    if (!entry?.latency_ms) return null;
-    const ms = entry.latency_ms;
-    return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
-  };
-
   const steps = [
     { tag: "PLANNER",   traceKey: "query_planner",       sIdx: 0 },
     { tag: "RETRIEVER", traceKey: "retriever",            sIdx: stage >= 5 ? 5 : 1 },
@@ -167,7 +221,7 @@ const ProgressDashboard = () => {
   else if (isRunning('evaluator')) currentAgentTag = "EVALUATOR";
   else if (isDone('debate')) currentAgentTag = "EVALUATOR";
   else if (isRunning('debate')) currentAgentTag = "DEBATER";
-  else if (isDone('precedent_weighting')) currentAgentTag = "DEBATER";
+  else if (isDone('precedent_weighting')) currentAgentTag = debateOption === false ? "EVALUATOR" : "DEBATER";
   else if (isDone('retriever')) currentAgentTag = "WEIGHTING";
   else if (isDone('query_planner')) currentAgentTag = "RETRIEVER";
 
@@ -201,7 +255,7 @@ const ProgressDashboard = () => {
                   [{agent.name.toUpperCase()}] {isInProgress ? 'RUNNING — LLM CALLS IN PROGRESS...' : (entry.status || 'complete').toUpperCase()}
                 </div>
                 {isInProgress
-                  ? <div style={{ color: 'var(--on-surface-variant)' }}>&gt; Processing... (this may take 1-3 minutes per agent)</div>
+                  ? <div style={{ color: 'var(--on-surface-variant)' }}>&gt; Processing...{typicalRunLabel ? ` (${typicalRunLabel})` : ''}</div>
                   : <div>&gt; Latency: {latencyLabel}</div>
                 }
                 {!isInProgress && entry.details && Object.entries(entry.details).map(([k, v], i) => {
@@ -253,23 +307,57 @@ const ProgressDashboard = () => {
     );
   };
 
-  // Derive live orchestration values from trace instead of hardcoded stage math
-  const liveEvalScore = liveTrace.evaluator?.details?.confidence != null
-    ? liveTrace.evaluator.details.confidence.toFixed(3)
-    : (stage < 2 ? '0.420' : stage < 4 ? '0.240' : stage < 7 ? '0.680' : stage < 10 ? '0.810' : '0.940');
-  const liveIterations = liveTrace.scheduler?.details?.iterations ?? (stage < 4 ? 1 : stage < 9 ? 2 : 3);
-  const liveMaxIter = 5;
+  // ── Live orchestration values — every number comes from the status trace; "-" until reported ──
+  const fmtSecs = (ms) => (ms >= 10000 ? `${Math.round(ms / 1000)}s` : `${(ms / 1000).toFixed(1)}s`);
+  const fmtClock = (ms) => {
+    const t = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  };
+  const createdMs = apiResult?.created_at ? Date.parse(apiResult.created_at) : NaN;
+  const startMs = Number.isFinite(createdMs) && createdMs <= now + 5000 ? createdMs : (startedAt ?? now);
+  const elapsedMs = apiResult?.status === 'complete' && apiResult.processing_time_ms != null
+    ? apiResult.processing_time_ms
+    : now - startMs;
+  const debateOn = typeof liveTrace.scheduler?.details?.debate_enabled === 'boolean'
+    ? liveTrace.scheduler.details.debate_enabled
+    : debateOption;
+  // The median covers full runs (with debate); only quote it when debate is on or unknown.
+  const typicalRunLabel = medianMs && debateOn !== false ? `typical full run: about ${fmtSecs(medianMs)}` : null;
+  const estimateText = debateOn === false
+    ? 'Fast mode, usually a few seconds'
+    : (medianMs ? `~${fmtSecs(medianMs)} typical` : '-');
+
+  const finalConf = apiResult?.confidence && typeof apiResult.confidence.value === 'number' ? apiResult.confidence : null;
+  const liveConf = liveTrace.evaluator?.details?.confidence;
+  const confValue = finalConf ? finalConf.value : (typeof liveConf === 'number' ? liveConf : null);
+  const confLabel = confValue != null ? confValue.toFixed(3) : '-';
+  const confThreshold = typeof finalConf?.threshold === 'number' ? finalConf.threshold : null;
   const liveNeedsRefinement = liveTrace.evaluator?.details?.needs_refinement ?? false;
-  const liveDebateEnabled = liveTrace.scheduler?.details?.debate_enabled ?? true;
-  const loopActive = liveNeedsRefinement && liveIterations > 1;
+  const loopActive = liveNeedsRefinement && !isFinished;
   const debateInProgress = liveTrace.debate?.status === 'in_progress';
 
+  // Passes: exact list (with actions) once the scheduler finishes, else what the evaluator has reported so far
+  const history = Array.isArray(liveTrace.scheduler?.details?.iteration_history) ? liveTrace.scheduler.details.iteration_history : null;
+  const passes = history && history.length
+    ? history.map(h => ({ n: h.iteration, action: h.action, confidence: typeof h.confidence === 'number' ? h.confidence : null }))
+    : livePasses.map((p, i) => ({ n: i + 1, action: i === 0 ? 'initial' : null, confidence: p.confidence }));
+  const schedulerIters = liveTrace.scheduler?.details?.iterations;
+  const passCount = typeof finalConf?.passes === 'number' ? finalConf.passes : (typeof schedulerIters === 'number' ? schedulerIters : passes.length);
+  const bestPass = typeof finalConf?.best_pass === 'number' ? finalConf.best_pass : null;
+
+  // Planner output (real values from the trace). Lists only exist on newer backends; otherwise show counts.
+  const plannerEntry = liveTrace.query_planner?.status === 'complete' ? liveTrace.query_planner.details : null;
+  const plannerIssues = Array.isArray(plannerEntry?.extracted_issues) ? plannerEntry.extracted_issues : null;
+  const plannerQueries = Array.isArray(plannerEntry?.reformulated_query_list) ? plannerEntry.reformulated_query_list
+    : (Array.isArray(plannerEntry?.reformulated_queries) ? plannerEntry.reformulated_queries : null);
+
   const nextNodeStrategy = () => {
+    if (apiResult?.status === 'failed') return 'The pipeline stopped with an error. Start a new analysis to try again.';
     if (!liveTrace.query_planner) return 'Waiting for pipeline to start...';
     if (!liveTrace.retriever) return 'Query planned. Dispatching retriever to scan legal corpus.';
     if (!liveTrace.precedent_weighting) return 'Retrieval complete. Applying precedent authority weighting.';
-    if (debateInProgress) return 'Adversarial debate in progress — LLM generating advocate & opposing arguments (may take 2-5 min).';
-    if (!liveTrace.debate || liveTrace.debate.status !== 'complete') return liveDebateEnabled ? 'Weighting complete. Routing to adversarial debate node.' : 'Weighting complete. Debate disabled — routing to evaluator.';
+    if (debateInProgress) return `Adversarial debate in progress — the LLM is writing advocate and opposing arguments${typicalRunLabel ? ` (${typicalRunLabel})` : ''}.`;
+    if (!liveTrace.debate || liveTrace.debate.status !== 'complete') return debateOn !== false ? 'Weighting complete. Routing to adversarial debate node.' : 'Weighting complete. Debate disabled — routing to evaluator.';
     if (!liveTrace.evaluator || liveTrace.evaluator.status !== 'complete') return 'Debate concluded. Running evaluator for confidence scoring.';
     if (liveNeedsRefinement) return 'Low confidence detected. Scheduler re-routing for refinement pass.';
     if (!liveTrace.scheduler || liveTrace.scheduler.status !== 'complete') return 'Evaluation passed. Finalising consensus output.';
@@ -288,9 +376,11 @@ const ProgressDashboard = () => {
           {steps.map((step, i) => {
              const IconComponent = agents[step.tag].icon;
              const traceEntry = apiResult?.agent_trace?.[step.traceKey];
-             const isComplete = traceEntry?.status === 'complete';
-             const isActive = traceEntry?.status === 'in_progress' || (!traceEntry && stage === step.sIdx);
-             const isPending = !isComplete && !isActive;
+             const isFailed = apiResult?.status === 'failed';
+             const isSkipped = step.tag === 'DEBATER' && debateOption === false && !traceEntry && (!!liveTrace.precedent_weighting || isFinished);
+             const isComplete = traceEntry?.status === 'complete' || (isSkipped && isFinished);
+             const isActive = !isFinished && !isSkipped && (traceEntry?.status === 'in_progress' || (!traceEntry && currentAgentTag === step.tag));
+             const isPending = !isComplete && !isActive && !isSkipped;
              const realTime = traceEntry?.latency_ms != null
                ? (traceEntry.latency_ms >= 1000
                    ? `${(traceEntry.latency_ms / 1000).toFixed(1)}s`
@@ -310,7 +400,7 @@ const ProgressDashboard = () => {
                   {agents[step.tag].name}
                   {isComplete && realTime && <span style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)' }}>({realTime})</span>}
                 </div>
-                <div style={{ fontSize: '0.875rem', color: isPending ? 'var(--on-surface-variant)' : 'var(--on-surface)' }}>{isActive ? 'Processing...' : (isComplete ? 'Complete' : 'Pending')}</div>
+                <div style={{ fontSize: '0.875rem', color: isPending ? 'var(--on-surface-variant)' : 'var(--on-surface)' }}>{isSkipped ? 'Skipped (Fast mode)' : isActive ? 'Processing...' : (isComplete ? 'Complete' : (isFailed ? 'Not reached' : 'Pending'))}</div>
               </div>
              );
           })}
@@ -346,7 +436,11 @@ const ProgressDashboard = () => {
         {centerTab === 'logs' ? (
           <div className="insight-card scrollbar-hide" style={{ flex: 1, backgroundColor: 'var(--surface-container-lowest)', border: `1px solid ${agents[currentAgentTag].color}40`, borderRadius: '4px', padding: '1.5rem', fontFamily: 'monospace', fontSize: '0.875rem', lineHeight: 1.8, zIndex: 1, position: 'relative', color: 'var(--on-surface-variant)', display: 'flex', flexDirection: 'column', gap: '0.5rem', overflowY: 'auto' }}>
             {renderLog()}
-            <div style={{ color: agents[currentAgentTag].color, marginTop: 'auto' }}>&gt; Executing neural trace... [RUNNING]</div>
+            {apiResult?.status === 'failed' ? (
+              <div style={{ color: 'var(--error)', marginTop: 'auto' }}>&gt; Analysis failed. Check that Ollama and the API are running, then start a new analysis.</div>
+            ) : !isFinished && (
+              <div style={{ color: agents[currentAgentTag].color, marginTop: 'auto' }}>&gt; Running... elapsed {fmtClock(elapsedMs)}</div>
+            )}
           </div>
         ) : (
           /* ── Metadata Vectors Tab ── */
@@ -458,31 +552,71 @@ const ProgressDashboard = () => {
         )}
       </div>
 
-      {/* Right Panel — Scheduler State Visualization */}
-      <div style={{ flex: '0 0 350px', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+      {/* Right Panel — live run state */}
+      <div className="scrollbar-hide" style={{ flex: '0 0 350px', display: 'flex', flexDirection: 'column', gap: '1.5rem', overflowY: 'auto', minHeight: 0 }}>
+        {plannerEntry && (
+          <div className="insight-card" style={{ padding: '1.5rem', backgroundColor: 'var(--surface-container)', border: '1px solid var(--agent-planner)' }}>
+            <h3 className="newsreader" style={{ fontSize: '1.25rem', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Compass size={18} style={{ color: 'var(--agent-planner)' }}/> Query Plan
+            </h3>
+            <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', letterSpacing: '0.05em', fontWeight: 700, marginBottom: '6px' }}>LEGAL DOMAIN</div>
+            <div style={{ marginBottom: '1rem' }}>
+              <span className="chip" style={{ textTransform: 'capitalize' }}>{plannerEntry.legal_domain || '-'}</span>
+            </div>
+            <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', letterSpacing: '0.05em', fontWeight: 700, marginBottom: '6px' }}>
+              ISSUES IDENTIFIED{plannerIssues ? ` (${plannerIssues.length})` : ''}
+            </div>
+            {plannerIssues ? (
+              plannerIssues.length > 0
+                ? <ul style={{ margin: '0 0 1rem', paddingLeft: '1.1rem', fontSize: '0.85rem', color: 'var(--on-surface)', lineHeight: 1.5 }}>{plannerIssues.map((it, i) => <li key={i}>{String(it)}</li>)}</ul>
+                : <div style={{ fontSize: '0.85rem', color: 'var(--on-surface-variant)', marginBottom: '1rem' }}>None extracted</div>
+            ) : (
+              <div style={{ fontSize: '0.85rem', color: 'var(--on-surface)', marginBottom: '1rem' }}>{plannerEntry.issues_count ?? '-'} issue(s)</div>
+            )}
+            <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', letterSpacing: '0.05em', fontWeight: 700, marginBottom: '6px' }}>
+              REFORMULATED QUERIES{plannerQueries ? ` (${plannerQueries.length})` : ''}
+            </div>
+            {plannerQueries ? (
+              plannerQueries.length > 0
+                ? <ul style={{ margin: 0, paddingLeft: '1.1rem', fontSize: '0.85rem', color: 'var(--on-surface)', lineHeight: 1.5 }}>{plannerQueries.map((q, i) => <li key={i}>{String(q)}</li>)}</ul>
+                : <div style={{ fontSize: '0.85rem', color: 'var(--on-surface-variant)' }}>None</div>
+            ) : (
+              <div style={{ fontSize: '0.85rem', color: 'var(--on-surface)' }}>
+                {typeof plannerEntry.reformulated_queries === 'number' ? plannerEntry.reformulated_queries : '-'} alternative search(es)
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="insight-card" style={{ padding: '1.5rem', backgroundColor: 'var(--surface-container)', border: loopActive ? '1px solid var(--agent-scheduler)' : '1px solid transparent', transition: 'border 0.3s ease' }}>
           <h3 className="newsreader" style={{ fontSize: '1.5rem', marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
              <Network size={20} style={{ color: 'var(--agent-scheduler)' }}/> Orchestration Logic
           </h3>
-          
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--surface-container-lowest)', paddingBottom: '0.5rem' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>EVALUATOR SCORE</span>
-              <span style={{ fontSize: '1.125rem', fontFamily: 'monospace', color: liveNeedsRefinement ? 'var(--error)' : 'var(--agent-evaluator)', fontWeight: 700, transition: 'color 0.3s' }}>{liveEvalScore}</span>
-            </div>
-            
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--surface-container-lowest)', paddingBottom: '0.5rem' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>DEBATE ENABLED</span>
-              <span style={{ fontSize: '1rem', fontFamily: 'monospace', color: 'var(--on-surface)', transition: 'color 0.3s' }}>{liveDebateEnabled ? 'Yes' : 'No'}</span>
-            </div>
+            {[
+              { label: 'ELAPSED', value: fmtClock(elapsedMs), color: 'var(--on-surface)' },
+              { label: 'ESTIMATE', value: estimateText, color: 'var(--on-surface-variant)', small: true },
+              { label: finalConf ? 'FINAL CONFIDENCE' : 'CONFIDENCE', value: confLabel + (confThreshold != null && finalConf ? ` / ${confThreshold}` : ''), color: liveNeedsRefinement && !finalConf ? 'var(--error)' : 'var(--agent-evaluator)' },
+              { label: 'DEBATE', value: debateOn == null ? '-' : (debateOn ? 'Enabled' : 'Off (Fast mode)'), color: 'var(--on-surface)', small: true },
+            ].map(row => (
+              <div key={row.label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--surface-container-lowest)', paddingBottom: '0.5rem' }}>
+                <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>{row.label}</span>
+                <span style={{ fontSize: row.small ? '0.85rem' : '1.125rem', fontFamily: 'monospace', color: row.color, fontWeight: row.small ? 400 : 700, transition: 'color 0.3s' }}>{row.value}</span>
+              </div>
+            ))}
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--surface-container-lowest)', paddingBottom: '0.5rem' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>SYSTEM FLAG</span>
-              <span style={{ fontSize: '0.875rem', color: liveNeedsRefinement ? 'var(--error)' : 'var(--on-surface-variant)', fontWeight: liveNeedsRefinement ? 700 : 400 }}>
-                {liveNeedsRefinement ? 'Refinement Required' : (liveTrace.scheduler ? 'Converged' : 'Dormant')}
+              <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>STATUS</span>
+              <span style={{ fontSize: '0.875rem', color: apiResult?.status === 'failed' ? 'var(--error)' : (liveNeedsRefinement && !isFinished ? 'var(--error)' : 'var(--on-surface-variant)'), fontWeight: liveNeedsRefinement ? 700 : 400 }}>
+                {apiResult?.status === 'failed' ? 'Failed'
+                  : finalConf ? (finalConf.converged ? 'Converged' : 'Best pass kept (below threshold)')
+                  : liveTrace.scheduler ? 'Finished'
+                  : liveNeedsRefinement ? 'Refinement pass queued'
+                  : (liveTrace.query_planner ? 'Running' : 'Starting')}
               </span>
             </div>
-            
+
             <div style={{ backgroundColor: 'var(--surface-container-lowest)', padding: '1rem', marginTop: '1rem', borderLeft: `3px solid ${agents[currentAgentTag].color}`, transition: 'border-color 0.3s' }}>
               <span style={{ fontSize: '0.65rem', color: agents[currentAgentTag].color, fontWeight: 700, display: 'block', marginBottom: '4px' }}>NEXT NODE STRATEGY</span>
               <span style={{ fontSize: '0.875rem', color: 'var(--on-surface)' }}>{nextNodeStrategy()}</span>
@@ -492,15 +626,27 @@ const ProgressDashboard = () => {
 
         <div className="insight-card" style={{ padding: '1.5rem', backgroundColor: 'var(--surface-container-low)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-            <span style={{ fontSize: '0.875rem', fontWeight: 600 }}>Iteration Progress</span>
-            <RefreshCw size={16} className={apiResult?.status !== 'complete' ? "spin-slow" : ""} style={{ color: 'var(--secondary)' }}/>
+            <span style={{ fontSize: '0.875rem', fontWeight: 600 }}>Scheduler Passes</span>
+            <RefreshCw size={16} className={!isFinished ? "spin-slow" : ""} style={{ color: 'var(--secondary)' }}/>
           </div>
-          <div style={{ height: '6px', width: '100%', backgroundColor: 'var(--surface-container-lowest)', borderRadius: '3px', overflow: 'hidden' }}>
-            <div style={{ height: '100%', width: `${Math.min(100, (liveIterations / liveMaxIter) * 100)}%`, backgroundColor: 'var(--primary)', transition: 'width 2s ease' }}></div>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.5rem' }}>
-            <span style={{ fontSize: '0.75rem', color: 'var(--primary)' }}>Cycle: {liveIterations}</span>
-            <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>Limit: {liveMaxIter}</span>
+          {passes.length === 0 ? (
+            <div style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)' }}>
+              {debateInProgress ? 'First pass is still running (debate in progress)...' : 'Waiting for the first evaluator result...'}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {passes.map(ps => (
+                <div key={ps.n} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', padding: '0.4rem 0.6rem', backgroundColor: 'var(--surface-container-lowest)', borderRadius: '4px', borderLeft: bestPass === ps.n ? '3px solid var(--secondary)' : '3px solid transparent' }}>
+                  <span style={{ color: 'var(--primary)', fontWeight: 600 }}>Pass {ps.n}</span>
+                  <span style={{ color: 'var(--on-surface-variant)' }}>{ps.action || 're-run'}</span>
+                  <span style={{ fontFamily: 'monospace', color: 'var(--agent-evaluator)' }}>{ps.confidence != null ? ps.confidence.toFixed(3) : '-'}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.75rem', fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>
+            <span>Passes: {passCount || '-'}</span>
+            <span>{bestPass != null ? `Best: pass ${bestPass}` : 'Best pass: -'}</span>
           </div>
         </div>
       </div>

@@ -1,16 +1,30 @@
 import React, { useState, useRef } from 'react';
-import { Upload, FileText, CheckCircle2, Zap, Play, Trash2, File as FileIcon, Loader2 } from 'lucide-react';
+import { Upload, FileText, CheckCircle2, Zap, Play, Trash2, File as FileIcon, Lightbulb, Gauge } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { queryLegalCases, extractFileText } from '../lib/apiClient';
+import { extractFileText } from '../lib/apiClient';
+
+const MIN_CHARS = 15;
+const MAX_CHARS = 5000; // the API rejects longer queries
+
+// Demo queries — real questions from the Supreme Court corpus domains the engine is built for.
+const EXAMPLE_QUERIES = [
+  { label: 'Arbitration · group of companies', text: 'Can a company that never signed the arbitration agreement be joined to the arbitration because it belongs to the same corporate group as the signatory?' },
+  { label: 'Criminal · circumstantial evidence', text: 'In a conviction based purely on circumstantial evidence, how complete must the chain of circumstances be, and can the court convict if the chain has a gap?' },
+  { label: 'Constitutional · demonetisation', text: "Was the Central Government's decision to demonetise high-value currency notes valid, and was the procedure under the RBI Act followed?" },
+];
+
+const MODES = [
+  { key: 'full', title: 'Full analysis', hint: 'with debate, about 25 s', icon: Gauge, enableDebate: true },
+  { key: 'fast', title: 'Fast', hint: 'no debate, about 5 s', icon: Zap, enableDebate: false },
+];
 
 const NewCasePage = () => {
   const navigate = useNavigate();
   const [modalOpen, setModalOpen] = useState(false);
   const [uploadStatus, setUploadStatus] = useState('idle'); // idle, dragging, scanning, complete
-  const [extractedFacts, setExtractedFacts] = useState(false);
+  const [mode, setMode] = useState('full');
   const [files, setFiles] = useState([]);
   const [queryText, setQueryText] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   
   const fileInputRef = useRef(null);
@@ -30,7 +44,6 @@ const NewCasePage = () => {
       try {
         const result = await extractFileText(selectedFiles[0]);
         setUploadStatus('complete');
-        setExtractedFacts(true);
         if (!queryText) {
           const truncatedText = result.text.length > 3000 ? result.text.substring(0, 3000) + '... (truncated)' : result.text;
           setQueryText(`Analysis request for uploaded document: ${selectedFiles[0].name}.\n\nExtracted Facts:\n${truncatedText}\n\nPlease perform a comprehensive legal research on the issues mentioned above.`);
@@ -41,6 +54,23 @@ const NewCasePage = () => {
         setSubmitError(err.message || "Failed to extract text from document");
       }
     }
+  };
+
+  const trimmedLen = queryText.trim().length;
+  const validationError = trimmedLen === 0 ? null
+    : trimmedLen < MIN_CHARS ? `Too short — describe the legal question in at least ${MIN_CHARS} characters (${trimmedLen} so far).`
+    : queryText.length > MAX_CHARS ? `Too long — ${queryText.length.toLocaleString()} characters; the limit is ${MAX_CHARS.toLocaleString()}. Shorten the text or keep only the key facts.`
+    : null;
+  const canSubmit = trimmedLen >= MIN_CHARS && queryText.length <= MAX_CHARS;
+
+  const startAnalysis = () => {
+    if (!canSubmit) return;
+    // Clear any stale active query so ProgressDashboard starts fresh
+    localStorage.removeItem('verdicto_active_query');
+    localStorage.removeItem('verdicto_active_query_text');
+    localStorage.removeItem('verdicto_active_debate');
+    const selected = MODES.find(m => m.key === mode) || MODES[0];
+    navigate('/progress', { state: { queryText: queryText.trim(), options: { enable_debate: selected.enableDebate } } });
   };
 
   const handleDrop = (e) => {
@@ -142,79 +172,70 @@ const NewCasePage = () => {
             value={queryText}
             placeholder="Type or paste case facts, legal queries, or constraints here. Alternatively, upload documents to auto-extract the factual matrix."
             style={{ flex: 1, border: 'none', backgroundColor: 'transparent', resize: 'none', padding: '1.5rem', fontSize: '0.875rem', lineHeight: '1.8' }}
-            onChange={(e) => { setQueryText(e.target.value); if (e.target.value.trim().length > 10) setExtractedFacts(true); else setExtractedFacts(false); }}
+            onChange={(e) => { setQueryText(e.target.value); setSubmitError(null); }}
           />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', padding: '0.6rem 1.5rem', borderTop: '1px solid var(--surface-container-high)', fontSize: '0.75rem' }}>
+            <span role={validationError || submitError ? 'alert' : undefined} style={{ color: (validationError || submitError) ? 'var(--error)' : 'var(--on-surface-variant)' }}>
+              {submitError || validationError || `Ask a specific legal question, or paste case facts. ${MIN_CHARS}–${MAX_CHARS.toLocaleString()} characters.`}
+            </span>
+            <span style={{ color: queryText.length > MAX_CHARS ? 'var(--error)' : 'var(--on-surface-variant)', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+              {queryText.length.toLocaleString()} / {MAX_CHARS.toLocaleString()}
+            </span>
+          </div>
         </div>
       </div>
 
-      {/* Right Panel — AI Assist */}
+      {/* Right Panel — how to run it */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         <div className="insight-card" style={{ flex: 1, padding: '0', overflow: 'hidden', display: 'flex', flexDirection: 'column', border: '1px solid var(--surface-container-highest)' }}>
           <div style={{ padding: '1.5rem', borderBottom: '1px solid var(--surface-container)', backgroundColor: 'var(--primary-container)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Zap size={18} style={{ color: 'var(--primary)' }}/>
-            <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--primary)' }}>Initial Intelligence Extraction</span>
+            <Gauge size={18} style={{ color: 'var(--primary)' }}/>
+            <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--primary)' }}>Analysis Mode</span>
           </div>
-          
-          {extractedFacts && queryText ? (
-            <div style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.5rem', overflowY: 'auto' }}>
-              <div>
-                <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', letterSpacing: '0.05em', marginBottom: '8px', fontWeight: 700 }}>IDENTIFIED LEGAL DOMAIN</div>
-                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  {queryText.toLowerCase().includes('arbitration') ? (
-                    <span className="chip" style={{ backgroundColor: 'rgba(233, 195, 73, 0.1)', color: 'var(--secondary)', border: '1px solid rgba(233, 195, 73, 0.3)' }}>Arbitration Law</span>
-                  ) : (
-                    <span className="chip" style={{ backgroundColor: 'rgba(190, 198, 224, 0.1)', color: 'var(--primary)', border: '1px solid rgba(190, 198, 224, 0.3)' }}>General Civil Law</span>
-                  )}
-                  {queryText.toLowerCase().includes('stamp') && <span className="chip">Stamp Act</span>}
-                  <span className="chip">Legal Validity</span>
-                </div>
-              </div>
-              
-              <div>
-                <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', letterSpacing: '0.05em', marginBottom: '8px', fontWeight: 700 }}>KEY ISSUES EXTRACTED</div>
-                <ul style={{ margin: 0, paddingLeft: '1rem', fontSize: '0.875rem', color: 'var(--on-surface)', lineHeight: 1.6 }}>
-                  {queryText.split('.').slice(0, 2).map((sentence, i) => (
-                    sentence.trim().length > 10 && <li key={i}>{sentence.trim()}.</li>
-                  ))}
-                  {queryText.length < 50 && <li>Analyzing provided factual matrix...</li>}
-                </ul>
-              </div>
-
-              <div>
-                <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', letterSpacing: '0.05em', marginBottom: '8px', fontWeight: 700 }}>COMPLEXITY ESTIMATE</div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <div style={{ flex: 1, height: '4px', background: 'var(--surface-container-lowest)', borderRadius: '2px' }}>
-                     <div style={{ width: queryText.length > 500 ? '90%' : '60%', height: '100%', background: queryText.length > 500 ? 'var(--error)' : 'var(--secondary)', borderRadius: '2px' }}></div>
-                  </div>
-                  <span style={{ fontSize: '0.875rem', fontWeight: 700, color: queryText.length > 500 ? 'var(--error)' : 'var(--secondary)' }}>
-                    {queryText.length > 500 ? 'High' : 'Moderate'}
+          <div style={{ padding: '1.25rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }} role="radiogroup" aria-label="Analysis mode">
+            {MODES.map(m => {
+              const Icon = m.icon;
+              const selected = mode === m.key;
+              return (
+                <button key={m.key} type="button" role="radio" aria-checked={selected} onClick={() => setMode(m.key)}
+                  style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '12px', padding: '0.85rem 1rem', borderRadius: '6px', color: 'var(--on-surface)', backgroundColor: selected ? 'rgba(190, 198, 224, 0.08)' : 'var(--surface-container-lowest)', border: `1px solid ${selected ? 'var(--primary)' : 'var(--outline-variant-ghost)'}`, transition: 'all 0.2s' }}>
+                  <Icon size={18} style={{ color: selected ? 'var(--primary)' : 'var(--tertiary)', flexShrink: 0 }}/>
+                  <span>
+                    <span style={{ display: 'block', fontSize: '0.9rem', fontWeight: 600 }}>{m.title}</span>
+                    <span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>{m.hint}</span>
                   </span>
-                </div>
-                <p style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', marginTop: '8px' }}>
-                  {queryText.length > 500 ? 'Deep jurisprudential conflict likely. Multi-agent debate may be required.' : 'Standard precedent search initialized.'}
-                </p>
-              </div>
-            </div>
-          ) : (
-             <div style={{ padding: '3rem', flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', textAlign: 'center', opacity: 0.5 }}>
-               <DatabaseIcon />
-               <p className="body-md" style={{ marginTop: '1rem' }}>Enter text or upload a document on the left to activate pre-analysis heuristics.</p>
-             </div>
-          )}
+                </button>
+              );
+            })}
+            <p style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', margin: 0, lineHeight: 1.5 }}>
+              {mode === 'full'
+                ? 'Runs all six agents, including the advocate / opposing debate on the top precedents.'
+                : 'Skips the debate stage and returns ranked precedents quickly. The debate view will be empty.'}
+            </p>
+          </div>
+
+          <div style={{ padding: '1rem 1.5rem 0.5rem', borderTop: '1px solid var(--surface-container)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Lightbulb size={16} style={{ color: 'var(--secondary)' }}/>
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.05em', color: 'var(--on-surface-variant)' }}>TRY AN EXAMPLE</span>
+          </div>
+          <div style={{ padding: '0.5rem 1.5rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '0.5rem', overflowY: 'auto' }}>
+            {EXAMPLE_QUERIES.map(ex => (
+              <button key={ex.label} type="button" onClick={() => { setQueryText(ex.text); setSubmitError(null); }}
+                style={{ textAlign: 'left', cursor: 'pointer', padding: '0.7rem 0.9rem', borderRadius: '6px', backgroundColor: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant-ghost)', color: 'var(--on-surface)' }}>
+                <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--secondary)', fontWeight: 700, letterSpacing: '0.04em', marginBottom: '2px' }}>{ex.label}</span>
+                <span style={{ fontSize: '0.8rem', lineHeight: 1.45, color: 'var(--on-surface-variant)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{ex.text}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
-        <button 
-           className="btn-primary" 
-           style={{ margin: 0, padding: '1.25rem', fontSize: '1.125rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', opacity: (extractedFacts && !isSubmitting) ? 1 : 0.5, cursor: (extractedFacts && !isSubmitting) ? 'pointer' : 'not-allowed' }}
-           onClick={() => {
-             if (!extractedFacts || isSubmitting) return;
-             // Clear any stale active query so ProgressDashboard starts fresh
-             localStorage.removeItem('verdicto_active_query');
-             localStorage.removeItem('verdicto_active_query_text');
-             navigate('/progress', { state: { queryText } });
-           }}
+        <button
+           className="btn-primary"
+           disabled={!canSubmit}
+           style={{ margin: 0, padding: '1.25rem', fontSize: '1.125rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', opacity: canSubmit ? 1 : 0.5, cursor: canSubmit ? 'pointer' : 'not-allowed' }}
+           onClick={startAnalysis}
         >
-          {isSubmitting ? <><Loader2 size={16} className="spin-slow" /> Analyzing...</> : <>Begin Multi-Agent Analysis <Play fill="currentColor" size={16}/></>}
+          Begin {mode === 'fast' ? 'Fast' : 'Multi-Agent'} Analysis <Play fill="currentColor" size={16}/>
         </button>
       </div>
       <style>{`
@@ -223,13 +244,5 @@ const NewCasePage = () => {
     </div>
   );
 };
-
-const DatabaseIcon = () => (
-  <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--tertiary)' }}>
-    <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
-    <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
-    <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
-  </svg>
-)
 
 export default NewCasePage;

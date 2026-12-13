@@ -1,11 +1,68 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { 
   FileText, Activity, Clock, MessageSquare, 
   Settings, Server, Navigation, FolderArchive, Microscope, User
 } from 'lucide-react';
+import { getHealthStatus, getSystemStats, listQueries } from '../lib/apiClient';
+
+const POLL_MS = 15000;
+
+// Live system status for the footer. Every field is optional: a missing value shows a neutral "-".
+const useSystemStatus = () => {
+  const [state, setState] = useState({ loaded: false, health: null, stats: null, active: null });
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const [h, st, q] = await Promise.allSettled([getHealthStatus(), getSystemStats(), listQueries({ limit: 20 })]);
+      if (!alive) return;
+      setState({
+        loaded: true,
+        health: h.status === 'fulfilled' ? h.value : null,
+        stats: st.status === 'fulfilled' ? st.value : null,
+        active: q.status === 'fulfilled' && Array.isArray(q.value?.queries)
+          ? q.value.queries.filter(x => x.status === 'processing').length
+          : null,
+      });
+    };
+    load();
+    const t = setInterval(load, POLL_MS);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  return state;
+};
+
+const GOOD = 'var(--secondary)';
+const BAD = 'var(--error)';
+const MUTED = 'var(--on-surface-variant)';
+
+const describeLlm = (health, loaded) => {
+  if (!loaded) return { text: 'Checking...', color: MUTED };
+  if (!health) return { text: 'API offline', color: BAD };
+  const llm = health.llm;
+  if (!llm || typeof llm !== 'object') return { text: '-', color: MUTED };
+  const model = typeof llm.model === 'string' ? llm.model.replace(/-instruct$/, '') : 'LLM';
+  if (llm.reachable === false) return { text: 'Unreachable', color: BAD };
+  if (llm.reachable === true && llm.loaded === false) return { text: `${model} idle`, color: MUTED };
+  if (llm.reachable === true) return { text: `${model} ready`, color: GOOD };
+  return { text: model, color: MUTED };
+};
+
+const describeIndex = (health, stats, loaded) => {
+  if (!loaded) return { text: 'Checking...', color: MUTED };
+  if (!health) return { text: 'API offline', color: BAD };
+  const size = stats?.faiss_index_size;
+  if (health.faiss === 'loaded') {
+    return { text: typeof size === 'number' ? `${size.toLocaleString()} vectors` : 'Loaded', color: GOOD };
+  }
+  return { text: health.faiss ? String(health.faiss) : '-', color: health.faiss ? BAD : MUTED };
+};
 
 const Sidebar = () => {
+  const { loaded, health, stats, active } = useSystemStatus();
+  const llm = describeLlm(health, loaded);
+  const index = describeIndex(health, stats, loaded);
+  const jobs = active == null ? { text: '-', color: MUTED } : { text: String(active), color: active > 0 ? 'var(--primary)' : MUTED };
   return (
     <aside className="sidebar" style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '280px', backgroundColor: 'var(--surface-container-lowest)', borderRight: '1px solid var(--outline-variant-ghost)', padding: '1.5rem', flexShrink: 0 }}>
       {/* Product Logo / Name */}
@@ -49,19 +106,19 @@ const Sidebar = () => {
       </nav>
 
       {/* Footer System Health */}
-      <div className="system-health shimmer" style={{ padding: '1rem', background: 'var(--surface-container-low)', borderRadius: '4px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <div className="system-health" style={{ padding: '1rem', background: 'var(--surface-container-low)', borderRadius: '4px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
         <div style={{ fontSize: '0.75rem', color: 'var(--tertiary)' }}>SYSTEM STATUS</div>
         <div className="health-stat">
-          <span>LLM Node</span>
-          <span style={{ color: 'var(--secondary)' }}>Stable (12ms)</span>
+          <span>LLM</span>
+          <span style={{ color: llm.color }}>{llm.text}</span>
         </div>
         <div className="health-stat">
           <span>Retrieval Index</span>
-          <span style={{ color: 'var(--secondary)' }}>Syncing (99%)</span>
+          <span style={{ color: index.color }}>{index.text}</span>
         </div>
         <div className="health-stat">
-          <span>Agents Active</span>
-          <span style={{ color: 'var(--primary)' }}>4</span>
+          <span>Jobs Running</span>
+          <span style={{ color: jobs.color }}>{jobs.text}</span>
         </div>
       </div>
     </aside>

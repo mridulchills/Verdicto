@@ -154,6 +154,8 @@ class SchedulerAgent(BaseAgent):
                     "issues_count": len(plan_result.get("extracted_issues", [])),
                     "confidence": plan_result.get("confidence"),
                     "reformulated_queries": len(plan_result.get("reformulated_queries", [])),
+                    "extracted_issues": list(plan_result.get("extracted_issues", [])),
+                    "reformulated_query_list": list(plan_result.get("reformulated_queries", [])),
                 },
             }
             await _callback()
@@ -205,6 +207,8 @@ class SchedulerAgent(BaseAgent):
                             "issues_count": len(plan_result.get("extracted_issues", [])),
                             "confidence": plan_result.get("confidence"),
                             "reformulated_queries": len(plan_result.get("reformulated_queries", [])),
+                            "extracted_issues": list(plan_result.get("extracted_issues", [])),
+                            "reformulated_query_list": list(plan_result.get("reformulated_queries", [])),
                             "iteration": iteration,
                             "replanned": True,
                         },
