@@ -26,6 +26,7 @@ from app.agents.base_agent import BaseAgent
 from app.core.config import get_settings
 from app.core.exceptions import AgentError
 from app.core.gemini_client import get_gemini_client
+from app.core.text_clean import clean_segment
 
 logger = structlog.get_logger()
 settings = get_settings()
@@ -104,7 +105,8 @@ Choose your own confidence between 0.5 and 0.9 for how strong the counterargumen
 
 SYNTHESIS_PROMPT = """You are a Chief Justice reviewing arguments from both sides.
 Produce a final consensus ranking with brief justification
-(rationale: one sentence of 25 to 40 words).
+(rationale: one sentence of 25 to 40 words). In the rationale, refer to cases by their
+short title (as given after "title="), never by year or case_id.
 
 Query: {query}
 
@@ -172,10 +174,10 @@ def _case_fields(case: dict) -> dict:
         "case_id":   case.get("case_id", "?"),
         "title":     str(case.get("title", ""))[:100],
         "year":      case.get("year", ""),
-        "facts":     str(case.get("facts_text", ""))[:500],
-        "issues":    str(case.get("issues_text", ""))[:350],
-        "reasoning": str(case.get("reasoning_text", ""))[:400],
-        "outcome":   str(case.get("outcome_text", ""))[:150],
+        "facts":     clean_segment(case.get("facts_text"), 500),
+        "issues":    clean_segment(case.get("issues_text"), 350),
+        "reasoning": clean_segment(case.get("reasoning_text"), 400),
+        "outcome":   clean_segment(case.get("outcome_text"), 150),
     }
 
 
@@ -244,6 +246,15 @@ async def _opposing(client: Any, query: str, case: dict, adv: dict, per_call_tim
         "latency_ms": int((time.monotonic() - t0) * 1000),
     })
     return opp
+
+
+def _short_title(title: str) -> str:
+    """Short case name for the synthesis prompt: whitespace collapsed, at most 60 chars."""
+    t = re.sub(r"\s+", " ", str(title or "")).strip()
+    t = re.sub(r"\s+versus\s*\.?$", "", t, flags=re.IGNORECASE)   # "X versus ." has no respondent
+    if len(t) > 60:   # cut at a word, no ellipsis: the model copies what it sees
+        t = t[:60].rsplit(" ", 1)[0].rstrip(" ,;:&-")
+    return t or "untitled"
 
 
 def _confidence(value: Any) -> float:
@@ -321,6 +332,7 @@ class DebateAgent(BaseAgent):
                 opp_arg = e["opposing"].get("counterargument", "")[:150]
                 transcript_lines.append(
                     f"case_id={e['case_id']}\n"
+                    f"  title={_short_title(e['title'])}\n"
                     f"  Advocate: {adv_arg}\n"
                     f"  Opposing: {opp_arg}"
                 )

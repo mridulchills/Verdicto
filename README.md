@@ -22,6 +22,15 @@ python3 scripts/demo_prerun.py   # optional: run the 3 demo queries so History h
 scripts/demo_down.sh        # stop only what demo_up started
 ```
 
+**After every `git pull`, run `scripts/demo_down.sh` before `scripts/demo_up.sh`.** `demo_up.sh`
+leaves a healthy server alone, so a server started before the pull keeps serving the old
+code. It now checks: the API reports its git commit in `GET /api/v1/health` (`version`), and
+`demo_up.sh` prints a loud `STALE API` warning (twice) when that differs from the checkout.
+It also rebuilds the frontend `dist/` whenever it is older than the source. If the embedding
+model is in the local Hugging Face cache, `demo_up.sh` starts the API with `HF_HUB_OFFLINE=1`,
+so the demo needs no internet on stage (it falls back to online mode when the model is not cached).
+No `.env` file is needed: `demo_up.sh` sets the database, Ollama and index settings itself.
+
 `demo_up.sh` is idempotent. It starts Ollama only if it is not answering, warms the
 model, starts the existing Postgres container, starts the API (`uvicorn`, no reload)
 and the production frontend (`vite preview`), waits for health, runs one fast smoke

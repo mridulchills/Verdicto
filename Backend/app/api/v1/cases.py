@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.faiss_index import get_faiss_index
+from app.core.text_clean import clean_segment
 from app.core.gemini_client import get_gemini_client
 from app.models.case import Case, Citation
 from pydantic import BaseModel, Field
@@ -55,16 +56,18 @@ async def get_case_detail(case_id: str, db: AsyncSession = Depends(get_db)) -> C
     cites_count = (await db.execute(
         select(func.count()).where(Citation.citing_case_id == case_id))).scalar() or 0
 
+    # Display-time cleaning only; the stored corpus is never rewritten.
+    facts, issues = clean_segment(case.facts_text), clean_segment(case.issues_text)
+    reasoning, outcome = clean_segment(case.reasoning_text), clean_segment(case.outcome_text)
     return CaseDetailFull(
         cites_count=cites_count,
-        segments={"facts": case.facts_text, "issues": case.issues_text,
-                  "reasoning": case.reasoning_text, "outcome": case.outcome_text},
+        segments={"facts": facts, "issues": issues, "reasoning": reasoning, "outcome": outcome},
         case_id=case.case_id, title=case.title, year=case.year, bench=case.bench,
         petitioner=case.petitioner, respondent=case.respondent,
         decision_date=str(case.decision_date) if case.decision_date else None,
         disposal_nature=case.disposal_nature, acts_sections=case.acts_sections or [],
-        citation=case.citation, facts_text=case.facts_text, issues_text=case.issues_text,
-        reasoning_text=case.reasoning_text, outcome_text=case.outcome_text, citation_count=cite_count)
+        citation=case.citation, facts_text=facts, issues_text=issues,
+        reasoning_text=reasoning, outcome_text=outcome, citation_count=cite_count)
 
 
 @router.get("/cases/{case_id}/citations", response_model=CaseCitationsResponse)
