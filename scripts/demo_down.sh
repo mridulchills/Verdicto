@@ -21,13 +21,24 @@ stop_pid() { # stop_pid <name> <pid>
   kill -9 "$pid" 2>/dev/null
 }
 
+# macOS re-execs python/node, so the recorded pid may not own the socket. After a
+# recorded process is stopped, also stop whatever still listens on ITS port.
+stop_port() { # stop_port <name> <port>
+  local pids; pids=$(lsof -nP -tiTCP:"$2" -sTCP:LISTEN 2>/dev/null || true)
+  [ -n "$pids" ] || return 0
+  say "Stopping $1 listener on :$2 (pid $pids)"
+  kill $pids 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do lsof -nP -tiTCP:"$2" -sTCP:LISTEN >/dev/null 2>&1 || return 0; sleep 1; done
+  kill -9 $pids 2>/dev/null
+}
+
 # Reverse order: caffeinate, web, api, ollama, then the container.
 sort_lines() { awk '{a[NR]=$0} END{for(i=NR;i>=1;i--)print a[i]}' "$STARTED"; }
 while read -r kind value; do
   case "$kind" in
     pid-caffeinate) stop_pid caffeinate "$value" ;;
-    pid-web)        stop_pid "frontend preview" "$value" ;;
-    pid-api)        stop_pid "API" "$value" ;;
+    pid-web)        stop_pid "frontend preview" "$value"; stop_port "frontend preview" "$WEB_PORT" ;;
+    pid-api)        stop_pid "API" "$value"; stop_port "API" "$API_PORT" ;;
     pid-ollama)     stop_pid "ollama serve" "$value" ;;
     container)      say "Stopping container $value (data volume untouched)"; docker stop "$value" >/dev/null ;;
   esac

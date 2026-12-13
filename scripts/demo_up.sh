@@ -115,14 +115,16 @@ if curl -sf "$API_URL/api/v1/health" >/dev/null 2>&1; then
 else
   lsof -nP -iTCP:"$API_PORT" -sTCP:LISTEN >/dev/null 2>&1 && die "Port $API_PORT is in use by something that is not the Verdicto API."
   say "Starting API on :$API_PORT (loads FAISS + embedding model, ~15 s)"
-  ( cd "$REPO_ROOT/Backend" && nohup "$VENV/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port "$API_PORT" \
-      > "$STATE_DIR/api.log" 2>&1 & echo $! > "$STATE_DIR/api.pid" )
+  ( cd "$REPO_ROOT/Backend" && exec nohup "$VENV/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port "$API_PORT" \
+      > "$STATE_DIR/api.log" 2>&1 < /dev/null ) &
+  echo $! > "$STATE_DIR/api.pid"
   record pid-api "$(cat "$STATE_DIR/api.pid")"
   wait_for 120 "api" curl -sf "$API_URL/api/v1/health" || die "API did not become healthy. See $STATE_DIR/api.log"
 fi
 HEALTH=$(curl -sf "$API_URL/api/v1/health")
 echo "$HEALTH" | grep -q '"faiss":"loaded"' || die "API is up but FAISS index not loaded: $HEALTH. See $STATE_DIR/api.log"
 echo "$HEALTH" | grep -q '"database":"connected"' || die "API cannot reach the database: $HEALTH"
+echo "$HEALTH" | grep -q '"reachable": *false' && warn "API reports Ollama unreachable: $HEALTH"
 echo "$HEALTH" | grep -q '"redis":"connected"' || warn "Redis not running; only /health reports it, the demo still works."
 
 # ── 6. Frontend ──────────────────────────────────────────────────────────
@@ -136,8 +138,9 @@ else
   say "Building frontend"
   ( cd "$WEBAPP" && npm run build >"$STATE_DIR/web-build.log" 2>&1 ) || die "Frontend build failed. See $STATE_DIR/web-build.log"
   say "Starting frontend on :$WEB_PORT"
-  ( cd "$WEBAPP" && VITE_API_PROXY_TARGET="$API_URL" nohup ./node_modules/.bin/vite preview --host 127.0.0.1 --port "$WEB_PORT" --strictPort \
-      > "$STATE_DIR/web.log" 2>&1 & echo $! > "$STATE_DIR/web.pid" )
+  ( cd "$WEBAPP" && VITE_API_PROXY_TARGET="$API_URL" exec nohup ./node_modules/.bin/vite preview --host 127.0.0.1 --port "$WEB_PORT" --strictPort \
+      > "$STATE_DIR/web.log" 2>&1 < /dev/null ) &
+  echo $! > "$STATE_DIR/web.pid"
   record pid-web "$(cat "$STATE_DIR/web.pid")"
   wait_for 30 "web" curl -sf "$WEB_URL/" || die "Frontend did not start. See $STATE_DIR/web.log"
 fi
@@ -145,7 +148,7 @@ curl -sf "$WEB_URL/api/v1/stats" >/dev/null || die "Frontend on :$WEB_PORT does 
 
 # ── 7. Keep the Mac awake while the stack we started runs ────────────────
 if grep -q '^pid-api ' "$STARTED" 2>/dev/null && command -v caffeinate >/dev/null && ! grep -q '^pid-caffeinate ' "$STARTED"; then
-  caffeinate -dimsu -w "$(cat "$STATE_DIR/api.pid")" >/dev/null 2>&1 &
+  caffeinate -dimsu -w "$(cat "$STATE_DIR/api.pid")" >/dev/null 2>&1 < /dev/null &
   record pid-caffeinate $!
 fi
 
