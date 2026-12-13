@@ -120,7 +120,10 @@ Respond with ONLY valid JSON (no markdown, no explanation):
 # Output token caps (Ollama num_predict). Generation time scales with these.
 ADVOCATE_MAX_TOKENS = 170
 OPPOSING_MAX_TOKENS = 150
-SYNTHESIS_MAX_TOKENS = 120
+# Synthesis: three case ids (~12 tokens each) plus a 25-40 word rationale that names cases by
+# title measured 135 tokens on long-titled cases, so 120 cut the JSON off mid-rationale.
+# Generation stops at the closing brace; the cap only matters for runaway output.
+SYNTHESIS_MAX_TOKENS = 220
 
 
 # ── JSON parser ───────────────────────────────────────────────────────────────
@@ -147,6 +150,39 @@ def _parse_json(text: str) -> dict:
         except json.JSONDecodeError:
             pass
     raise ValueError(f"No valid JSON in response (first 200 chars): {cleaned[:200]}")
+
+
+def _salvage_synthesis(text: str, debated_ids: list[str]) -> dict | None:
+    """
+    Recover the judge's verdict from a reply cut off by the token cap.
+
+    Keeps `final_ranking` only when its list is closed and names every debated case exactly
+    once (never invents or completes a ranking). Keeps the rationale only up to its last
+    complete sentence, or empty when none is complete. Returns None when no usable ranking.
+    """
+    m = re.search(r'"final_ranking"\s*:\s*(\[[^\]]*\])', text)
+    if not m:
+        return None
+    try:
+        ranking = [_clean_case_id(c) for c in json.loads(m.group(1))]
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if len(ranking) != len(debated_ids) or set(ranking) != set(debated_ids):
+        return None
+    rationale = ""
+    r = re.search(r'"rationale"\s*:\s*"((?:[^"\\]|\\.)*)("?)', text)
+    if r:
+        try:
+            raw = json.loads(f'"{r.group(1)}"')
+        except json.JSONDecodeError:
+            raw = ""
+        if r.group(2):  # closing quote present: rationale is complete
+            rationale = raw.strip()
+        else:
+            # A sentence end is two lowercase letters/digits then . ? ! — so "K. A. NAJEEB" is not one.
+            ends = [m.end() for m in re.finditer(r"[a-z0-9)]{2}[.?!](?=\s|$)", raw)]
+            rationale = raw[:ends[-1]].strip() if ends else ""
+    return {"final_ranking": ranking, "rationale": rationale, "disputes": []}
 
 
 def _clean_case_id(value: Any) -> str:
@@ -353,9 +389,18 @@ class DebateAgent(BaseAgent):
                     ),
                     timeout=per_call_timeout,
                 )
-                synthesis = _parse_json(syn_raw)
+                debated = [e["case_id"] for e in entries]
+                try:
+                    synthesis = _parse_json(syn_raw)
+                    logger.info("debate.synthesis_ok", query_id=qid)
+                except ValueError:
+                    salvaged = _salvage_synthesis(syn_raw, debated)
+                    if salvaged is None:
+                        raise
+                    synthesis = salvaged
+                    logger.warning("debate.synthesis_salvaged", query_id=qid,
+                                   rationale_kept=bool(salvaged["rationale"]))
                 syn_ok = True
-                logger.info("debate.synthesis_ok", query_id=qid)
             except Exception as e:
                 logger.warning("debate.synthesis_failed", query_id=qid, error=str(e))
                 synthesis = {
