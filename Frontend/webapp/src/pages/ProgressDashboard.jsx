@@ -3,6 +3,7 @@ import { Activity, Terminal, BrainCircuit, RefreshCw, Compass, Search, Combine, 
 import { useNavigate, useLocation } from 'react-router-dom';
 import StateCard from '../components/results/StateCard';
 import { queryLegalCases, getQueryStatus, getQuery } from '../lib/apiClient';
+import LiveDebate from '../components/progress/LiveDebate';
 import { RUN_ESTIMATE, formatConfidence } from '../components/results/format';
 
 const ProgressDashboard = () => {
@@ -57,23 +58,22 @@ const ProgressDashboard = () => {
     }
   }, [queryText]);
 
-  // If we already have results (e.g. from a completed query), redirect immediately
+  // On completion show a short "opening results" moment, then redirect (button skips the wait).
+  const goToResults = React.useCallback(async () => {
+    if (!apiResult?.query_id) return;
+    let finalResult = apiResult;
+    try { finalResult = await getQuery(apiResult.query_id); } catch { /* fall back to the status payload */ }
+    clearActiveJob();
+    navigate(`/results/${apiResult.query_id}`, { state: { queryResult: finalResult, queryText: activeQueryText } });
+  }, [apiResult, activeQueryText, navigate]);
+  const goRef = useRef(goToResults);
+  useEffect(() => { goRef.current = goToResults; }, [goToResults]);
   useEffect(() => {
     if (apiResult?.status === 'complete') {
-      const timer = setTimeout(async () => {
-        // Fetch the final results using getQuery just in case
-        try {
-            const finalResult = await getQuery(apiResult.query_id);
-            clearActiveJob();
-            navigate(`/results/${apiResult.query_id}`, { state: { queryResult: finalResult, queryText: activeQueryText } });
-        } catch {
-            clearActiveJob();
-            navigate(`/results/${apiResult.query_id}`, { state: { queryResult: apiResult, queryText: activeQueryText } });
-        }
-      }, 1000);
+      const timer = setTimeout(() => goRef.current(), 1500);
       return () => clearTimeout(timer);
     }
-  }, [apiResult?.status, apiResult?.query_id, activeQueryText, navigate]);
+  }, [apiResult?.status, apiResult?.query_id]);
 
   useEffect(() => {
     // Submit only what this visit asked for (New Case passes the text in navigation state).
@@ -89,7 +89,7 @@ const ProgressDashboard = () => {
   }, [activeQueryText, apiResult, queryText, submitOptions]);
 
   const [stage, setStage] = useState(0);
-  const [centerTab, setCenterTab] = useState('logs');
+  const [pickedTab, setCenterTab] = useState(null);
   const [metaPage, setMetaPage] = useState(0);
   const META_PAGE_SIZE = 8;
   const bottomRef = useRef(null);
@@ -110,7 +110,9 @@ const ProgressDashboard = () => {
           processing_time_ms: statusData.processing_time_ms,
           created_at: statusData.created_at || prev?.created_at,
           confidence: statusData.confidence || prev?.confidence,
-          agent_trace: statusData.agent_trace || prev?.agent_trace
+          agent_trace: statusData.agent_trace || prev?.agent_trace,
+          debate_live: Array.isArray(statusData.debate_live) ? statusData.debate_live : (prev?.debate_live || []),
+          stage_detail: statusData.stage_detail ?? null
         }));
         setApiError(null);
 
@@ -144,6 +146,11 @@ const ProgressDashboard = () => {
     else if (isDone('query_planner')) setStage(1);
     else setStage(0);
   }, [apiResult?.agent_trace]);
+
+  // Bring the live debate into view once the first argument arrives (once, so the user can switch back).
+  // Until the user picks a tab, show the live debate as soon as the first argument arrives.
+  const hasDebateLive = (apiResult?.debate_live?.length || 0) > 0;
+  const centerTab = pickedTab ?? (hasDebateLive ? 'debate' : 'logs');
 
   const isFinished = apiResult?.status === 'complete' || apiResult?.status === 'failed';
 
@@ -334,6 +341,7 @@ const ProgressDashboard = () => {
   const liveNeedsRefinement = liveTrace.evaluator?.details?.needs_refinement ?? false;
   const loopActive = liveNeedsRefinement && !isFinished;
   const debateInProgress = liveTrace.debate?.status === 'in_progress';
+  const debateLive = Array.isArray(apiResult?.debate_live) ? apiResult.debate_live : [];
 
   // Passes: exact list (with actions) once the scheduler finishes, else what the evaluator has reported so far
   const history = Array.isArray(liveTrace.scheduler?.details?.iteration_history) ? liveTrace.scheduler.details.iteration_history : null;
@@ -421,7 +429,7 @@ const ProgressDashboard = () => {
       {/* Center Panel — Agent Activity Viewer */}
       <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '1rem', position: 'relative' }}>
         <div style={{ display: 'flex', gap: '1rem', borderBottom: '1px solid var(--outline-variant-ghost)', position: 'relative', zIndex: 10 }}>
-          {[{ label: 'Execution Logs', key: 'logs' }, { label: 'Metadata Vectors', key: 'vectors' }].map((tab) => {
+          {[{ label: 'Execution Logs', key: 'logs' }, { label: 'Live Debate', key: 'debate' }, { label: 'Metadata Vectors', key: 'vectors' }].map((tab) => {
             const isActive = centerTab === tab.key;
             return (
               <div key={tab.key} onClick={() => setCenterTab(tab.key)} style={{ 
@@ -444,7 +452,18 @@ const ProgressDashboard = () => {
           pointerEvents: 'none', zIndex: 0, transition: 'background 0.5s ease'
         }} />
 
-        {centerTab === 'logs' ? (
+        {apiResult?.status === 'complete' && (
+          <div style={{ zIndex: 1, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.6rem 1rem', borderRadius: '4px', border: '1px solid var(--secondary)', backgroundColor: 'var(--surface-container)' }}>
+            <span style={{ fontSize: '0.875rem', color: 'var(--secondary)', fontWeight: 600 }}>Analysis complete, opening results…</span>
+            <button onClick={goToResults} style={{ padding: '0.3rem 0.9rem', fontSize: '0.8rem', fontWeight: 600, backgroundColor: 'var(--secondary)', color: 'var(--surface)', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Open results now</button>
+          </div>
+        )}
+
+        {centerTab === 'debate' ? (
+          <div className="insight-card scrollbar-hide" style={{ flex: 1, minHeight: 0, backgroundColor: 'var(--surface-container-lowest)', border: `1px solid ${agents.DEBATER.color}40`, borderRadius: '4px', padding: '1.25rem', zIndex: 1, position: 'relative', overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+            <LiveDebate items={debateLive} stageDetail={apiResult?.stage_detail} debateOn={debateOn} debateRunning={debateInProgress} finished={isFinished} />
+          </div>
+        ) : centerTab === 'logs' ? (
           <div ref={logRef} className="insight-card scrollbar-hide" style={{ flex: 1, minHeight: 0, backgroundColor: 'var(--surface-container-lowest)', border: `1px solid ${agents[currentAgentTag].color}40`, borderRadius: '4px', padding: '1.5rem', fontFamily: 'monospace', fontSize: '0.875rem', lineHeight: 1.8, zIndex: 1, position: 'relative', color: 'var(--on-surface-variant)', display: 'flex', flexDirection: 'column', gap: '0.5rem', overflowY: 'auto' }}>
             {renderLog()}
             {apiResult?.status === 'failed' ? (
