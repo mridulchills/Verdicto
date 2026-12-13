@@ -9,9 +9,10 @@
 const DISCLAIMER =
   'Research prototype. Output is machine-generated from a Supreme Court of India corpus, is not legal advice, and must be verified against the primary sources.';
 
+const DATE_FMT = { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' };
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
-const pct = (v) => (isNum(v) ? `${Math.round(v * 100)}%` : null);
-const fmt3 = (v) => (isNum(v) ? v.toFixed(3) : null);
+const pct = (v, digits = 0) => (isNum(v) ? `${(v * 100).toFixed(digits)}%` : null);
+const fmt2 = (v) => (isNum(v) ? v.toFixed(2) : null);
 
 function esc(value) {
   return String(value ?? '')
@@ -133,7 +134,7 @@ function componentsHtml(components) {
   if (!components || typeof components !== 'object') return '';
   const rows = ['citation', 'bench', 'recency', 'domain', 'factual']
     .filter((k) => isNum(components[k]))
-    .map((k) => `<span class="comp"><b>${esc(k)}</b> ${components[k].toFixed(2)}</span>`);
+    .map((k) => `<span class="comp"><b>${esc(k)}</b> ${pct(components[k])}</span>`);
   return rows.length ? `<div class="comps">${rows.join('')}</div>` : '';
 }
 
@@ -143,7 +144,7 @@ function buildReportHtml(result, opts = {}) {
   const debate = getDebate(result);
   const timings = stageTimings(result);
   const when = meta.completed_at || meta.created_at;
-  const dateStr = when ? new Date(when).toLocaleString() : new Date().toLocaleString();
+  const dateStr = when ? new Date(when).toLocaleString('en-IN', DATE_FMT) : new Date().toLocaleString('en-IN', DATE_FMT);
   const rows = result.results || [];
 
   const caseHtml = rows
@@ -155,9 +156,9 @@ function buildReportHtml(result, opts = {}) {
           ? `<p><b>Matched issues.</b> ${r.matched_issues.map(esc).join('; ')}</p>`
           : '';
       const scores = [
-        isNum(r.final_score) ? `final ${r.final_score.toFixed(3)}` : null,
-        isNum(r.relevance_score) ? `relevance ${r.relevance_score.toFixed(3)}` : null,
-        isNum(r.authority_score) ? `authority ${r.authority_score.toFixed(3)}` : null,
+        isNum(r.final_score) ? `final score ${pct(r.final_score, 1)}` : null,
+        isNum(r.relevance_score) ? `relevance ${pct(r.relevance_score)}` : null,
+        isNum(r.authority_score) ? `authority ${pct(r.authority_score)}` : null,
       ]
         .filter(Boolean)
         .join(' · ');
@@ -173,7 +174,7 @@ function buildReportHtml(result, opts = {}) {
     .join('');
 
   const confHtml = conf
-    ? `<p><b>${pct(conf.value)}</b> (${fmt3(conf.value)}) against a convergence threshold of ${pct(conf.threshold ?? 0.85)} &mdash; ${
+    ? `<p><b>${fmt2(conf.value)}</b> against a convergence threshold of ${fmt2(conf.threshold ?? 0.85)} &mdash; ${
         conf.converged ? 'converged' : 'did not converge; best pass kept'
       }${conf.passes ? `; ${esc(conf.passes)} pass${conf.passes === 1 ? '' : 'es'}` : ''}.</p>` +
       (conf.signals

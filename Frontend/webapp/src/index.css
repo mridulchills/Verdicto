@@ -507,3 +507,9 @@ input.docket-input:focus, textarea.docket-input:focus {
   width: 60%;
   padding: 1.5rem;
 }
+
+/* Short viewports (1280x800 laptops): tighten the sidebar so every entry stays visible. */
+@media (max-height: 860px) {
+  .sidebar .nav-link { padding: 0.5rem 1rem; }
+  .sidebar nav { gap: 0.25rem !important; }
+}

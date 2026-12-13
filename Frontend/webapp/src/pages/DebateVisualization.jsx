@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { Network, Loader2, Scale, Gavel, ShieldCheck, ShieldAlert, AlertTriangle, ArrowRightLeft, Equal } from 'lucide-react';
 import { listQueries, getQuery, getQueryStatus, getCaseDetails } from '../lib/apiClient';
 
@@ -168,6 +168,7 @@ function LiveBadge() {
 
 const DebateVisualization = () => {
   const location = useLocation();
+  const { queryId: routeId } = useParams();
   const [runs, setRuns] = useState([]);                // recent runs for the picker
   const [selectedId, setSelectedId] = useState(null);
   const [run, setRun] = useState(null);                // { status, trace, results, processing_time_ms }
@@ -211,7 +212,7 @@ const DebateVisualization = () => {
       setRuns(list);
 
       // 1. Explicit navigation (e.g. from Past Cases)
-      const fromNav = location.state?.queryId;
+      const fromNav = routeId || location.state?.queryId;
       // 2. A run still in progress from the New Case flow
       let activeId = null;
       try {
@@ -238,7 +239,7 @@ const DebateVisualization = () => {
       if (!fromNav && activeId) setIsLive(true);
     })();
     return () => { cancelled = true; };
-  }, [location.state]);
+  }, [routeId, location.state]);
 
   // ── Load whenever the selection changes ─────────────────────────────────
   useEffect(() => {

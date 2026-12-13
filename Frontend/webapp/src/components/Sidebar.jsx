@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { getHealthStatus, getSystemStats, listQueries } from '../lib/apiClient';
 
-const POLL_MS = 15000;
+const POLL_MS = 5000;
 
 // Live system status for the footer. Every field is optional: a missing value shows a neutral "-".
 const useSystemStatus = () => {
@@ -64,9 +64,9 @@ const Sidebar = () => {
   const index = describeIndex(health, stats, loaded);
   const jobs = active == null ? { text: '-', color: MUTED } : { text: String(active), color: active > 0 ? 'var(--primary)' : MUTED };
   return (
-    <aside className="sidebar" style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '280px', backgroundColor: 'var(--surface-container-lowest)', borderRight: '1px solid var(--outline-variant-ghost)', padding: '1.5rem', flexShrink: 0 }}>
+    <aside className="sidebar" style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '280px', backgroundColor: 'var(--surface-container-lowest)', borderRight: '1px solid var(--outline-variant-ghost)', padding: '1.5rem', flexShrink: 0, overflow: 'hidden' }}>
       {/* Product Logo / Name */}
-      <div style={{ paddingBottom: '2rem', borderBottom: '1px solid var(--outline-variant-ghost)', marginBottom: '1.5rem' }}>
+      <div style={{ paddingBottom: '1.5rem', borderBottom: '1px solid var(--outline-variant-ghost)', marginBottom: '1rem', flexShrink: 0 }}>
         <h1 className="newsreader" style={{ fontSize: '1.5rem', color: 'var(--primary)', letterSpacing: '-0.02em', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Navigation size={24} style={{ color: 'var(--secondary)' }}/>
           Verdicto
@@ -75,7 +75,7 @@ const Sidebar = () => {
       </div>
 
       {/* Navigation */}
-      <nav style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', flex: 1 }}>
+      <nav style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', flex: 1, minHeight: 0, overflowY: 'auto' }}>
         <div style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', fontWeight: 700, margin: '0.5rem 0 0.25rem 0.5rem', letterSpacing: '0.05em' }}>MAIN WORKSPACE</div>
         <NavLink to="/" className={({isActive}) => `nav-link ${isActive ? 'active' : ''}`}>
           <FileText size={18} /> New Case Analysis
@@ -98,15 +98,15 @@ const Sidebar = () => {
           <Server size={18} /> System Observability
         </NavLink>
         <NavLink to="/experiments" className={({isActive}) => `nav-link ${isActive ? 'active' : ''}`}>
-          <Microscope size={18} /> Experiment Mode
+          <Microscope size={18} /> Compare Modes
         </NavLink>
         <NavLink to="/profile" className={({isActive}) => `nav-link ${isActive ? 'active' : ''}`}>
-          <User size={18} /> Identity & Settings
+          <User size={18} /> Local Workspace
         </NavLink>
       </nav>
 
       {/* Footer System Health */}
-      <div className="system-health" style={{ padding: '1rem', background: 'var(--surface-container-low)', borderRadius: '4px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <div className="system-health" style={{ padding: '1rem', background: 'var(--surface-container-low)', borderRadius: '4px', display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0, marginTop: '0.75rem' }}>
         <div style={{ fontSize: '0.75rem', color: 'var(--tertiary)' }}>SYSTEM STATUS</div>
         <div className="health-stat">
           <span>LLM</span>

@@ -2,20 +2,16 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Search, FolderArchive, ArrowRight, Loader2, RefreshCw, Network, ArrowDownWideNarrow, ArrowUpNarrowWide } from 'lucide-react';
 import { listQueries } from '../lib/apiClient';
 import { useNavigate } from 'react-router-dom';
+import { formatConfidence, formatSeconds, formatWhen } from '../components/results/format';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const isRecorded = iso => !!iso && Date.now() - new Date(iso).getTime() > DAY_MS;
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
-const formatDate = (isoStr) => {
-  if (!isoStr) return '—';
-  try {
-    return new Date(isoStr).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  } catch { return isoStr; }
-};
+const formatDate = (isoStr) => formatWhen(isoStr) || '—';
 
 const chipStyle = (rgb, color) => ({
-  backgroundColor: `rgba(${rgb}, 0.1)`, color, border: `1px solid rgba(${rgb}, 0.2)`,
+  backgroundColor: `rgba(${rgb}, 0.1)`, color, border: `1px solid rgba(${rgb}, 0.2)`, whiteSpace: 'nowrap',
 });
 
 function StatusChip({ status }) {
@@ -79,7 +75,7 @@ const PastCases = () => {
 
   const open = (cs) => {
     if (cs.status !== 'complete') return;
-    navigate('/results', { state: { queryId: cs.query_id } });
+    navigate(`/results/${cs.query_id}`);
   };
 
   const th = { padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--outline-variant-ghost)' };
@@ -179,13 +175,13 @@ const PastCases = () => {
                         ? <>
                             <div style={{ color: 'var(--on-surface)' }}>{cs.top_result_title}</div>
                             <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '4px' }}>
-                              {isNum(cs.confidence) && <>Confidence <strong style={{ color: 'var(--primary)' }}>{Math.round(cs.confidence * 100)}%</strong></>}
+                              {isNum(cs.confidence) && <>Confidence <strong style={{ color: 'var(--primary)' }}>{formatConfidence(cs.confidence)}</strong></>}
                               {isNum(cs.confidence) && isNum(cs.result_count) && ' · '}
                               {isNum(cs.result_count) && `${cs.result_count} results`}
                             </div>
                           </>
                         : <span style={{ color: 'var(--on-surface-variant)' }}>
-                            {isNum(cs.confidence) ? <>Confidence <strong style={{ color: 'var(--primary)' }}>{Math.round(cs.confidence * 100)}%</strong></> : '—'}
+                            {isNum(cs.confidence) ? <>Confidence <strong style={{ color: 'var(--primary)' }}>{formatConfidence(cs.confidence)}</strong></> : '—'}
                           </span>}
                     </td>
                     <td style={{ ...td, color: 'var(--on-surface-variant)', fontSize: '0.875rem' }}>{formatDate(cs.created_at)}</td>
@@ -194,14 +190,14 @@ const PastCases = () => {
                       {cs.status === 'processing' && <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '4px' }}>Not finished — no results yet</div>}
                       {cs.status === 'failed' && <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '4px' }}>No results stored</div>}
                     </td>
-                    <td style={{ ...td, fontFamily: 'monospace', color: 'var(--primary)' }}>
-                      {isNum(cs.processing_time_ms) ? `${(cs.processing_time_ms / 1000).toFixed(1)}s` : '—'}
+                    <td style={{ ...td, fontFamily: 'monospace', color: 'var(--primary)', whiteSpace: 'nowrap' }}>
+                      {formatSeconds(cs.processing_time_ms) || '—'}
                     </td>
                     <td style={{ ...td, textAlign: 'right' }}>
                       <div style={{ display: 'flex', gap: '0.25rem', justifyContent: 'flex-end' }}>
                       {done && cs.debate_enabled !== false && (
                         <button className="icon-btn" style={{ border: 'none' }} title="Open debate"
-                          onClick={e => { e.stopPropagation(); navigate('/debate', { state: { queryId: cs.query_id } }); }}>
+                          onClick={e => { e.stopPropagation(); navigate(`/debate/${cs.query_id}`); }}>
                           <Network size={18} />
                         </button>
                       )}

@@ -31,6 +31,13 @@ const LongText = ({ text, limit = 900 }) => {
   );
 };
 
+// The ratio shown above is an excerpt of the reasoning; do not print the same text twice.
+const sameText = (a, b) => {
+  const x = tidyText(a);
+  const y = tidyText(b);
+  return !!x && !!y && (x === y || x.startsWith(y) || y.startsWith(x));
+};
+
 const CiteList = ({ items, onOpen, empty }) => (
   items.length === 0 ? <p className="results-muted">{empty}</p> : (
     <div style={{ maxHeight: '15rem', overflowY: 'auto' }}>
@@ -155,7 +162,7 @@ const CaseBody = ({ caseId, row, rank, titleMap, onOpenCase, onClose, onBack }) 
           <>
             {c.facts_text && <Section icon={FileText} title="Facts"><LongText text={c.facts_text} /></Section>}
             {c.issues_text && <Section icon={Hash} title="Issues"><LongText text={c.issues_text} /></Section>}
-            {c.reasoning_text && <Section icon={BookOpen} title="Reasoning"><LongText text={c.reasoning_text} /></Section>}
+            {c.reasoning_text && !sameText(c.reasoning_text, row?.ratio_decidendi) && <Section icon={BookOpen} title={row?.ratio_decidendi ? 'Full reasoning' : 'Reasoning'}><LongText text={c.reasoning_text} /></Section>}
             {(c.outcome_text || row?.relief) && <Section icon={Gavel} title="Outcome and relief"><LongText text={c.outcome_text || row.relief} /></Section>}
           </>
         )}

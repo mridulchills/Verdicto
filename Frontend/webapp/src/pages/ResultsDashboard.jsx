@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { FileSearch, BarChart, Network, Gavel, Cpu, Loader2 } from 'lucide-react';
 import { getQuery, getQueryStatus, listQueries } from '../lib/apiClient';
 import ResultBanner from '../components/results/ResultBanner';
@@ -17,14 +17,19 @@ import ExportButton from '../components/ExportButton';
 
 const PREFETCH_CITATIONS = 10;
 
+// The API answers 404 for an unknown id, and 500 for an id that is not even a UUID.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isMissingRun = (error) => error?.code === 'QUERY_NOT_FOUND' || /not found/i.test(error?.message || '');
+
 /** One loaded run. Remounted (key = query id) when the id changes, so state never leaks between runs. */
 const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
-  const [data, setData] = useState({ status: 'loading' });
+  const [data, setData] = useState(() => (UUID_RE.test(id) ? { status: 'loading' } : { status: 'error', error: { code: 'QUERY_NOT_FOUND' } }));
   const [tab, setTab] = useState('summary');
   const [modalStack, setModalStack] = useState([]);
   const [citeState, setCiteState] = useState({ status: 'loading', byId: {} });
 
   useEffect(() => {
+    if (!UUID_RE.test(id)) return undefined;
     let alive = true;
     Promise.all([
       seedResult?.results?.length ? Promise.resolve(seedResult) : getQuery(id),
@@ -74,8 +79,10 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
     return (
       <StateCard
         kind="error"
-        title="Could not load this result"
-        message={`No recorded run with this ID could be read. The API said: “${data.error?.message || 'unknown error'}”.`}
+        title={isMissingRun(data.error) ? 'No such analysis' : 'Could not load this result'}
+        message={isMissingRun(data.error)
+          ? 'No recorded run has this ID. It may have been mistyped, or the link belongs to another installation.'
+          : `The run could not be read. The API said: “${data.error?.message || 'unknown error'}”.`}
         actions={[{ to: '/past-cases', label: 'Open Past Cases' }, { to: '/', label: 'New Case', primary: true }]}
       />
     );
@@ -128,6 +135,11 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
           </div>
         </div>
         <div className="results-header-actions" style={{ display: 'flex', gap: '0.75rem', flex: '0 0 auto' }}>
+          {debateOn !== false && debated.size > 0 && (
+            <Link to={`/debate/${id}`} className="icon-btn" style={{ textDecoration: 'none' }}>
+              <Gavel size={16} /> View debate
+            </Link>
+          )}
           <ExportButton result={result} queryText={queryText} />
         </div>
       </div>

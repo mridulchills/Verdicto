@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Upload, FileText, CheckCircle2, Zap, Play, Trash2, File as FileIcon, Lightbulb, Gauge } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { extractFileText } from '../lib/apiClient';
+import { RUN_ESTIMATE } from '../components/results/format';
 
 const MIN_CHARS = 15;
 const MAX_CHARS = 5000; // the API rejects longer queries
@@ -14,8 +15,8 @@ const EXAMPLE_QUERIES = [
 ];
 
 const MODES = [
-  { key: 'full', title: 'Full analysis', hint: 'with debate, about 25 s', icon: Gauge, enableDebate: true },
-  { key: 'fast', title: 'Fast', hint: 'no debate, about 5 s', icon: Zap, enableDebate: false },
+  { key: 'full', title: 'Full analysis', hint: `with debate, ${RUN_ESTIMATE.full}`, icon: Gauge, enableDebate: true },
+  { key: 'fast', title: 'Fast', hint: `no debate, ${RUN_ESTIMATE.fast}`, icon: Zap, enableDebate: false },
 ];
 
 const NewCasePage = () => {
