@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from typing import Any
+from typing import Any, Mapping
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.base_agent import BaseAgent
@@ -169,9 +169,31 @@ def confidence_from_trace(trace: dict[str, Any] | None) -> dict[str, Any] | None
     }
 
 
+def _affordability(elapsed_s: float, costs_ms: dict[str, float], budget_s: float,
+                   replan_ceiling_s: float) -> dict[str, str]:
+    """Return {action: reason} for each LLM-calling remedy that does not fit the clock.
+
+    Two different limits, because the two remedies cost very different amounts:
+      * redebate (~7 LLM calls, ~20 s) must keep the run inside `budget_s`; it is the
+        remedy the budget exists to stop.
+      * replan (one planner call plus a retrieval, ~4 s) may run as long as the whole run
+        still ends inside the higher `replan_ceiling_s`, using its measured cost.
+    reweight and rewiden never call the LLM (well under a second) and are never blocked.
+    """
+    limits = {"redebate": budget_s, "replan": max(replan_ceiling_s, budget_s)}
+    blocked: dict[str, str] = {}
+    for name, limit in limits.items():
+        cost_s = float(costs_ms.get(name, 0) or 0) / 1000.0
+        if elapsed_s + cost_s > limit:
+            blocked[name] = (f"would exceed time budget "
+                             f"({elapsed_s:.0f} s elapsed + ~{cost_s:.0f} s > {limit:.0f} s)")
+    return blocked
+
+
 def _diagnose(eval_result: dict[str, Any], tried: set[str],
               debate_enabled: bool,
-              unaffordable: frozenset[str] = frozenset()) -> tuple[str | None, str]:
+              unaffordable: Mapping[str, str] | frozenset[str] = frozenset(),
+              skipped: list[dict[str, str]] | None = None) -> tuple[str | None, str]:
     """Pick the one agent most likely to raise confidence. Returns (action, reason).
 
     Chooses by *headroom* — weight x (1 - value) — not by raw value, because a weak
@@ -180,7 +202,10 @@ def _diagnose(eval_result: dict[str, Any], tried: set[str],
     deficient, so re-running their owner would be guesswork.
 
     Actions in `unaffordable` (LLM-calling remedies that would blow the time budget)
-    are skipped the same way as tried ones.
+    are skipped the same way as tried ones. When `skipped` is given, each such action that
+    ranked ahead of the chosen one is appended to it as {"action", "reason"}, so the trace
+    can say which remedy was passed over and why. (`unaffordable` may be a plain set, or a
+    mapping action -> reason.)
 
     An action is only ever attempted once per query. If a remedy did not help, the next
     pass moves to the next-best one rather than repeating a known no-op.
@@ -195,11 +220,17 @@ def _diagnose(eval_result: dict[str, Any], tried: set[str],
 
     for signal, gap in sorted(headroom.items(), key=lambda kv: kv[1], reverse=True):
         action = _SIGNAL_OWNER[signal]
-        if action in tried or action in unaffordable:
+        if action in tried:
             continue
         if action == "redebate" and not debate_enabled:
             continue
         if gap <= 0.0:                  # signal is already saturated; nothing to win
+            continue
+        if action in unaffordable:
+            if skipped is not None:
+                why = (unaffordable.get(action) if isinstance(unaffordable, Mapping)
+                       else None) or "would exceed time budget"
+                skipped.append({"action": action, "reason": why})
             continue
         return action, (f"{signal}={float(signals[signal]):.3f} leaves the largest "
                         f"confidence headroom ({gap:.3f})")
@@ -534,6 +565,9 @@ class SchedulerAgent(BaseAgent):
                     "action": action,
                     "reason": reason,
                     "stages_run": list(stages),
+                    # Remedies passed over for lack of time when choosing what follows
+                    # this pass: [{"action", "reason"}]. Filled in by the diagnosis below.
+                    "skipped": [],
                     "confidence": confidence,
                     "signals": eval_result.get("signals") or {},
                 })
@@ -562,19 +596,26 @@ class SchedulerAgent(BaseAgent):
                 # Diagnose which single agent to re-run next.
                 if action != "initial":
                     tried_actions.add(action)
-                # LLM-calling remedies (replan ~1 call, redebate ~7 calls) are only worth
-                # starting if they can finish inside the time budget. The no-LLM remedies
+                # LLM-calling remedies are only worth starting if they can finish in time:
+                # redebate (~7 calls) inside the strict budget, replan (one planner call +
+                # a retrieval) inside the higher replan ceiling. The no-LLM remedies
                 # (reweight, rewiden) cost well under a second and are never blocked.
                 elapsed_s = time.monotonic() - pipeline_start
-                budget_s = settings.scheduler_time_budget_s
-                unaffordable = frozenset(
-                    name for name, cost_ms in (
-                        ("replan", planner_ms),
-                        ("redebate", (trace.get("debate") or {}).get("latency_ms", 0)),
-                    ) if elapsed_s + cost_ms / 1000.0 > budget_s
-                )
+                lat = lambda k: (trace.get(k) or {}).get("latency_ms", 0) or 0
+                unaffordable = _affordability(
+                    elapsed_s,
+                    {"replan": planner_ms + lat("retriever") + lat("precedent_weighting"),
+                     "redebate": lat("debate")},
+                    settings.scheduler_time_budget_s,
+                    settings.scheduler_replan_ceiling_s)
+                skipped: list[dict[str, str]] = []
                 action, reason = _diagnose(eval_result, tried_actions, enable_debate,
-                                           unaffordable)
+                                           unaffordable, skipped)
+                # Recorded on the pass whose result prompted the decision.
+                history[-1]["skipped"] = skipped
+                for sk in skipped:
+                    logger.info("scheduler.remedy_skipped", iteration=iteration,
+                                skipped_action=sk["action"], reason=sk["reason"])
                 if action is None:
                     logger.info("scheduler.remedies_exhausted", iteration=iteration,
                                 confidence=confidence, tried=sorted(tried_actions))
