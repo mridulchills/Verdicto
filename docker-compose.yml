@@ -1,4 +1,7 @@
 services:
+  # WARNING: this creates a NEW, EMPTY database on port 5433. The demo corpus lives in an
+  # existing container (default: verdicto-eval-db); do not run `docker compose up db`
+  # for the demo. Use scripts/demo_up.sh, which only starts that existing container.
   db:
     image: postgres:15-alpine
     container_name: verdicto-db
