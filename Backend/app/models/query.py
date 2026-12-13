@@ -57,6 +57,8 @@ class CaseResult(BaseModel):
     authority_score: float = Field(ge=0.0, le=1.0)
     final_score: float = Field(ge=0.0, le=1.0)
     matched_issues: list[str] = Field(default_factory=list)
+    # Weighter components in [0,1]; None for runs stored before they were recorded.
+    score_components: dict[str, float] | None = None
     snippet: str = ""
     explanation: str = ""
     debate_notes: str = ""
@@ -91,6 +93,27 @@ class AgentTrace(BaseModel):
     evaluator: AgentTraceEntry | None = None
 
 
+class ConfidenceSignals(BaseModel):
+    """Evaluator signals of the best pass; None when a signal was not measurable."""
+
+    decisiveness: float | None = None
+    agreement: float | None = None
+    coverage: float | None = None
+    consensus: float | None = None
+
+
+class Confidence(BaseModel):
+    """Self-computed confidence of the BEST pass (the one whose results are returned)."""
+
+    value: float
+    threshold: float = 0.85
+    converged: bool = False
+    passes: int | None = None
+    best_pass: int | None = None
+    signals: ConfidenceSignals = Field(default_factory=ConfidenceSignals)
+    trajectory: list[float] = Field(default_factory=list)
+
+
 class QueryResponse(BaseModel):
     """POST /api/v1/query response body."""
 
@@ -99,6 +122,7 @@ class QueryResponse(BaseModel):
     processing_time_ms: int = 0
     results: list[CaseResult] = Field(default_factory=list)
     agent_trace: AgentTrace = Field(default_factory=AgentTrace)
+    confidence: Confidence | None = None
 
 
 class QueryStatusResponse(BaseModel):
@@ -110,6 +134,7 @@ class QueryStatusResponse(BaseModel):
     created_at: str
     completed_at: str | None = None
     agent_trace: AgentTrace | None = None
+    confidence: Confidence | None = None
 
 
 class CaseDetailResponse(BaseModel):
@@ -172,6 +197,11 @@ class QueryListItem(BaseModel):
     processing_time_ms: int | None = None
     created_at: str
     completed_at: str | None = None
+    # Derived from the stored result/trace; None when not computable (e.g. still running).
+    top_result_title: str | None = None
+    confidence: float | None = None
+    debate_enabled: bool | None = None
+    result_count: int | None = None
 
 
 class QueryListResponse(BaseModel):

@@ -246,6 +246,25 @@ def _issue_coverage(query_issues: list[str],
     return matched / scored if scored else None
 
 
+def matched_issues_for_case(query_issues: list[str], case: dict[str, Any]) -> list[str]:
+    """The planner issues this ONE case's own text grounds.
+
+    Same criterion as _issue_coverage (an issue is grounded when half its distinctive
+    terms appear in the text), applied to a single case instead of the whole top-k, so
+    the per-case list is consistent with the confidence signal it contributes to.
+    """
+    case_tokens = _tokens((case.get("issues_text", "") or "") + " "
+                          + (case.get("facts_text", "") or ""))
+    if not case_tokens:
+        return []
+    out = []
+    for issue in query_issues or []:
+        terms = _tokens(issue)
+        if terms and len(terms & case_tokens) / len(terms) >= 0.5:
+            out.append(issue)
+    return out
+
+
 def _debate_consensus(debate_result: dict[str, Any],
                       ranked_cases: list[dict[str, Any]]) -> float | None:
     """1 - disagreement rate. None when debate did not run on this pass."""

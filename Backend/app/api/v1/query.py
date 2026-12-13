@@ -10,7 +10,7 @@ from typing import Any
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.agents.scheduler import SchedulerAgent
+from app.agents.scheduler import SchedulerAgent, confidence_from_trace
 from app.core.database import get_db, async_session_factory
 from app.core.exceptions import AgentError, VerdictoError
 from app.models.case import QueryRecord
@@ -87,7 +87,9 @@ async def get_query_status(query_id: str, db: AsyncSession = Depends(get_db)) ->
     return QueryStatusResponse(query_id=query_id, status=record.status,
         processing_time_ms=record.processing_time_ms, created_at=record.created_at.isoformat(),
         completed_at=record.completed_at.isoformat() if record.completed_at else None,
-        agent_trace=trace_data)
+        agent_trace=trace_data,
+        # Only meaningful once the job is done: mid-run the scheduler entry is absent.
+        confidence=confidence_from_trace(trace_data) if record.status == "complete" else None)
 
 @router.get("/query/{query_id}", response_model=QueryResponse)
 async def get_query(query_id: str, db: AsyncSession = Depends(get_db)) -> QueryResponse:
@@ -108,7 +110,46 @@ async def get_query(query_id: str, db: AsyncSession = Depends(get_db)) -> QueryR
         status=record.status,
         processing_time_ms=record.processing_time_ms or 0,
         results=results_data,
-        agent_trace=trace_data
+        agent_trace=trace_data,
+        confidence=confidence_from_trace(trace_data),
+    )
+
+
+def _loads(raw: str | None) -> Any:
+    try:
+        return json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _list_item(r: QueryRecord) -> QueryListItem:
+    """History row, with summary fields derived from the stored result and trace.
+
+    Older runs lack some trace fields; whatever cannot be derived is returned as None
+    rather than guessed.
+    """
+    results = _loads(r.result) if r.status == "complete" else None
+    trace = _loads(r.agent_trace) or {}
+    confidence = confidence_from_trace(trace) if r.status == "complete" else None
+
+    debate_enabled = ((trace.get("scheduler") or {}).get("details") or {}).get("debate_enabled")
+    if debate_enabled is None:
+        debate_enabled = (_loads(r.options) or {}).get("enable_debate")
+
+    top_title = None
+    if isinstance(results, list) and results and isinstance(results[0], dict):
+        top_title = results[0].get("title")
+    return QueryListItem(
+        query_id=str(r.id),
+        query_text=r.query_text[:200],  # Truncate for list view
+        status=r.status,
+        processing_time_ms=r.processing_time_ms,
+        created_at=r.created_at.isoformat(),
+        completed_at=r.completed_at.isoformat() if r.completed_at else None,
+        top_result_title=top_title,
+        confidence=confidence["value"] if confidence else None,
+        debate_enabled=debate_enabled if isinstance(debate_enabled, bool) else None,
+        result_count=len(results) if isinstance(results, list) else None,
     )
 
 
@@ -123,15 +164,5 @@ async def list_queries(limit: int = 50, offset: int = 0, db: AsyncSession = Depe
     result = await db.execute(stmt)
     records = result.scalars().all()
 
-    items = [
-        QueryListItem(
-            query_id=str(r.id),
-            query_text=r.query_text[:200],  # Truncate for list view
-            status=r.status,
-            processing_time_ms=r.processing_time_ms,
-            created_at=r.created_at.isoformat(),
-            completed_at=r.completed_at.isoformat() if r.completed_at else None,
-        )
-        for r in records
-    ]
+    items = [_list_item(r) for r in records]
     return QueryListResponse(queries=items, total=total)
