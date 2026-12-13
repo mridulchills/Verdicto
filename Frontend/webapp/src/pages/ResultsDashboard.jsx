@@ -13,6 +13,7 @@ import LegalTerm from '../components/results/LegalTerm';
 import { loadCitations } from '../components/results/caseCache';
 import { buildTitleMap, debateEnabled, debatedIds, formatSeconds, isNum, normalizeConfidence, replaceCaseIds } from '../components/results/format';
 import '../components/results/results.css';
+import QuestionHeader from '../components/QuestionHeader';
 import ExportButton from '../components/ExportButton';
 
 const PREFETCH_CITATIONS = 10;
@@ -127,9 +128,7 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
       <div className="results-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1.5rem' }}>
         <div style={{ minWidth: 0 }}>
           <span className="results-label">Your question</span>
-          <h2 className="newsreader" style={{ fontSize: '1.5rem', lineHeight: 1.35, color: 'var(--on-surface)', margin: '0.25rem 0 0.5rem' }}>
-            {queryText || 'Legal question'}
-          </h2>
+          <QuestionHeader queryText={queryText} />
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <span className="chip">{results.length} precedents</span>
             {planner?.legal_domain && <span className="chip" style={{ textTransform: 'capitalize' }}>{planner.legal_domain}</span>}

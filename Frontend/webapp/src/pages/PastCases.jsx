@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Search, FolderArchive, ArrowRight, Loader2, RefreshCw, Network, ArrowDownWideNarrow, ArrowUpNarrowWide } from 'lucide-react';
 import { listQueries } from '../lib/apiClient';
+import { questionLabel } from '../lib/questionDisplay';
 import { useNavigate } from 'react-router-dom';
 import { formatConfidence, formatSeconds, formatWhen } from '../components/results/format';
 
@@ -163,7 +164,7 @@ const PastCases = () => {
                     onClick={() => open(cs)}
                   >
                     <td style={{ ...td, maxWidth: '380px' }}>
-                      <div style={{ fontWeight: 600, color: 'var(--on-surface)', marginBottom: '6px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={cs.query_text}>{cs.query_text}</div>
+                      <div style={{ fontWeight: 600, color: 'var(--on-surface)', marginBottom: '6px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={questionLabel(cs.query_text)}>{questionLabel(cs.query_text)}</div>
                       <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
                         <span style={{ fontSize: '0.75rem', color: 'var(--tertiary)' }}>#{cs.query_id.slice(0, 8)}</span>
                         {recorded && <span className="chip" style={chipStyle('233, 195, 73', 'var(--secondary)')}>Recorded run</span>}

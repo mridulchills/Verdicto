@@ -513,3 +513,10 @@ input.docket-input:focus, textarea.docket-input:focus {
   .sidebar .nav-link { padding: 0.5rem 1rem; }
   .sidebar nav { gap: 0.25rem !important; }
 }
+
+/* Long questions: uploaded-document card + clamp toggle */
+.question-doc { margin: 0.25rem 0 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.question-doc-card { display: inline-flex; align-items: center; gap: 0.6rem; max-width: 100%; padding: 0.5rem 0.85rem; border: 1px solid var(--outline-variant-ghost); border-radius: 6px; background: var(--surface-container-high); color: var(--primary); align-self: flex-start; }
+.question-doc-name { font-weight: 600; color: var(--on-surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.question-doc-sub { font-size: 0.75rem; color: var(--on-surface-variant); }
+.question-toggle { background: none; border: 0; padding: 0; margin: 0 0 0.5rem; color: var(--primary); font: inherit; font-size: 0.8125rem; cursor: pointer; align-self: flex-start; text-decoration: underline; }
