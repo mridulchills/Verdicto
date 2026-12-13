@@ -56,6 +56,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as e:
         logger.warning("app.faiss_load_error", error=str(e))
 
+    # Warm the embedding model off the event loop so the first query does not freeze the API
+    try:
+        from app.services.embedding_service import warm_up_embedding_model
+        await warm_up_embedding_model()
+        logger.info("app.embedding_model_ready")
+    except Exception as e:
+        logger.warning("app.embedding_warmup_failed", error=str(e))
+
     yield
 
     # Shutdown
