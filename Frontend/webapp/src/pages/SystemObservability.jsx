@@ -27,18 +27,31 @@ const SystemObservability = () => {
 
   useEffect(() => { fetchData(); }, []);
 
+  // Normalise any service value into { label, tone } where tone is ok | warn | bad | unknown.
+  const toneOf = (val) => {
+    if (!val || val === 'unknown') return 'unknown';
+    if (val.startsWith('error') || val === 'not_available' || val === 'not_configured' || val === 'not_loaded' || val === 'unreachable') return 'bad';
+    if (val === 'model not loaded') return 'warn';
+    return 'ok';
+  };
+  const TONE_COLOR = { ok: '#4ade80', warn: 'var(--secondary)', bad: 'var(--error)', unknown: 'var(--on-surface-variant)' };
   const statusIcon = (val) => {
-    if (!val || val === 'unknown') return <AlertTriangle size={16} style={{ color: 'var(--on-surface-variant)' }} />;
-    if (val.startsWith('error') || val === 'not_available' || val === 'not_configured' || val === 'not_loaded')
-      return <XCircle size={16} style={{ color: 'var(--error)' }} />;
-    return <CheckCircle2 size={16} style={{ color: '#4ade80' }} />;
+    const t = toneOf(val);
+    if (t === 'ok') return <CheckCircle2 size={16} style={{ color: TONE_COLOR.ok }} />;
+    if (t === 'bad') return <XCircle size={16} style={{ color: TONE_COLOR.bad }} />;
+    return <AlertTriangle size={16} style={{ color: TONE_COLOR[t] }} />;
   };
+  const statusColor = (val) => TONE_COLOR[toneOf(val)];
 
-  const statusColor = (val) => {
-    if (!val || val === 'unknown') return 'var(--on-surface-variant)';
-    if (val.startsWith('error') || val === 'not_available' || val === 'not_configured' || val === 'not_loaded') return 'var(--error)';
-    return '#4ade80';
-  };
+  // LLM card state comes from the live Ollama probe in /health (health.llm); absent on older backends.
+  const llm = health?.llm;
+  const llmModel = llm?.model || stats?.llm_model || null;
+  const llmValue = !llm ? 'unknown' : !llm.reachable ? 'unreachable' : llm.loaded ? 'ready' : 'model not loaded';
+
+  const runs = stats?.runs;
+  const fmtSec = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '—');
+  const years = stats?.years_covered || [];
+  const faissCount = stats?.faiss_index_size;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', height: '100%', paddingBottom: '3rem' }}>
@@ -81,11 +94,11 @@ const SystemObservability = () => {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1rem', width: '100%', alignContent: 'start' }}>
             {[
               { name: 'PostgreSQL Database', key: 'database', desc: 'Stores case metadata, query history, and full-text search indexes.' },
-              { name: 'FAISS Vector Index', key: 'faiss', desc: 'In-memory index for semantic similarity search across 782+ case embeddings.' },
+              { name: 'FAISS Vector Index', key: 'faiss', desc: `In-memory index for semantic similarity search${typeof faissCount === 'number' ? ` across ${faissCount.toLocaleString()} case embeddings` : ''}.` },
               { name: 'Redis Cache', key: 'redis', desc: 'Task queue and session caching for async pipeline jobs.' },
-              { name: 'Gemini LLM', key: 'gemini', desc: 'Google Gemini 1.5 Flash/Pro for multi-agent reasoning.' }
+              { name: 'Language Model', key: 'llm', value: llmValue, desc: `Ollama${llmModel ? ` · ${llmModel}` : ''} (runs locally, no external API calls)` }
             ].map((svc) => {
-              const val = health?.[svc.key] || 'unknown';
+              const val = svc.value || health?.[svc.key] || 'unknown';
               return (
                 <div key={svc.key} className="insight-card" style={{ backgroundColor: 'var(--surface-container)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '1rem' }}>
@@ -94,7 +107,7 @@ const SystemObservability = () => {
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.75rem', fontSize: '0.875rem' }}>
                     <span style={{ color: 'var(--on-surface-variant)' }}>Status</span>
-                    <span style={{ color: statusColor(val), fontFamily: 'monospace', fontWeight: 600, textTransform: 'uppercase' }}>{val}</span>
+                    <span style={{ color: statusColor(val), fontFamily: 'monospace', fontWeight: 600, textTransform: 'uppercase' }}>{val.replace(/_/g, ' ')}</span>
                   </div>
                   <p style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', lineHeight: 1.5, marginTop: '0.5rem' }}>{svc.desc}</p>
                 </div>
@@ -144,6 +157,44 @@ const SystemObservability = () => {
             </div>
 
             <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', padding: '1.5rem', gridColumn: '1 / -1' }}>
+              <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em', marginBottom: '1rem' }}>CORPUS</div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem' }}>
+                {[
+                  ['Cases', typeof stats?.total_cases === 'number' ? stats.total_cases.toLocaleString() : '—'],
+                  ['Citation edges (in corpus)', typeof stats?.citation_edges === 'number' ? stats.citation_edges.toLocaleString() : 'Not available yet'],
+                  ['Years', years.length ? `${Math.min(...years)}–${Math.max(...years)}` : '—'],
+                ].map(([k, v]) => (
+                  <div key={k}>
+                    <div style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>{k.toUpperCase()}</div>
+                    <div style={{ fontSize: '1.25rem', fontFamily: 'monospace' }}>{v}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', padding: '1.5rem', gridColumn: '1 / -1' }}>
+              <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em', marginBottom: '1rem' }}>RUN STATISTICS</div>
+              {runs ? (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '1rem' }}>
+                  {[
+                    ['Total runs', runs.total ?? '—'],
+                    ['Median time', fmtSec(runs.median_ms)],
+                    ['p90 time', fmtSec(runs.p90_ms)],
+                    ['Converged', typeof runs.converged_rate === 'number' ? `${Math.round(runs.converged_rate * 100)}%` : '—'],
+                    ['Failed', runs.failed ?? '—'],
+                  ].map(([k, v]) => (
+                    <div key={k}>
+                      <div style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>{k.toUpperCase()}</div>
+                      <div style={{ fontSize: '1.25rem', fontFamily: 'monospace' }}>{v}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <span style={{ color: 'var(--on-surface-variant)', fontSize: '0.875rem' }}>Run statistics not available yet.</span>
+              )}
+            </div>
+
+            <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', padding: '1.5rem', gridColumn: '1 / -1' }}>
               <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em', marginBottom: '0.5rem' }}>EMBEDDING DIMENSION</div>
               <div style={{ fontSize: '1.5rem', fontFamily: 'monospace', color: 'var(--on-surface)' }}>{stats?.embedding_dimension ?? '—'} <span style={{ fontSize: '0.875rem', color: 'var(--on-surface-variant)' }}>dimensions (Sentence Transformer: all-MiniLM-L6-v2)</span></div>
             </div>
@@ -153,12 +204,12 @@ const SystemObservability = () => {
         {activeTab === 'agents' && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem', width: '100%', alignContent: 'start' }}>
             {[
-              { name: 'Query Planner', desc: 'Decomposes legal queries into sub-tasks and identifies target statutes.', color: 'var(--agent-planner)' },
-              { name: 'Retriever', desc: 'Hybrid FAISS + BM25 search with Reciprocal Rank Fusion.', color: 'var(--agent-retriever)' },
-              { name: 'Precedent Weighter', desc: 'Scores precedents by bench strength, recency, and factual similarity.', color: 'var(--agent-weighting)' },
-              { name: 'Debate Agent', desc: 'Constructive vs adversarial argument generation for conflicting precedents.', color: 'var(--agent-debate)' },
-              { name: 'Evaluator', desc: 'Measures similarity variance and determines if debate convergence is achieved.', color: 'var(--agent-evaluator)' },
-              { name: 'Scheduler', desc: 'Orchestrates the pipeline, handles error recovery and iteration loops.', color: 'var(--agent-scheduler)' },
+              { name: 'Query Planner', desc: 'Uses the local LLM to extract legal issues, domain and reformulated search queries from the question.', color: 'var(--agent-planner)' },
+              { name: 'Retriever', desc: 'Fuses FAISS dense vector search with PostgreSQL full-text ranking using Reciprocal Rank Fusion (RRF).', color: 'var(--agent-retriever)' },
+              { name: 'Precedent Weighter', desc: 'Scores each precedent on citation count, bench size, recency, domain match and factual alignment.', color: 'var(--agent-weighting)' },
+              { name: 'Debate Agent', desc: 'An advocate and an opposing agent argue for and against each top precedent; a synthesis step re-ranks them.', color: 'var(--agent-debate)' },
+              { name: 'Evaluator', desc: 'Computes a confidence score from retrieval agreement, issue coverage, ranking decisiveness and debate consensus.', color: 'var(--agent-evaluator)' },
+              { name: 'Scheduler', desc: 'Runs the pipeline and, while confidence is below the threshold, picks a corrective pass (re-widen, replan, re-debate) and keeps the best pass.', color: 'var(--agent-scheduler)' },
             ].map((agent, i) => (
               <div key={i} className="insight-card" style={{ backgroundColor: 'var(--surface-container)', borderLeft: `3px solid ${agent.color}` }}>
                 <h4 style={{ fontSize: '1rem', color: agent.color, marginBottom: '0.75rem', fontWeight: 600 }}>{agent.name}</h4>

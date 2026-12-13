@@ -1,0 +1,252 @@
+/**
+ * Report export for a completed Verdicto query.
+ *
+ * Both exporters read the API result defensively: fields added by newer backend
+ * contracts (confidence, score_components, matched_issues, debate titles) are
+ * included when present and silently omitted when not. Nothing is invented.
+ */
+
+const DISCLAIMER =
+  'Research prototype. Output is machine-generated from a Supreme Court of India corpus, is not legal advice, and must be verified against the primary sources.';
+
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const pct = (v) => (isNum(v) ? `${Math.round(v * 100)}%` : null);
+const fmt3 = (v) => (isNum(v) ? v.toFixed(3) : null);
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function schedulerDetails(result) {
+  return result?.agent_trace?.scheduler?.details || {};
+}
+
+/** Confidence block: prefers the C2 `confidence` object, falls back to the trace. */
+export function getConfidence(result) {
+  const c = result?.confidence;
+  if (c && isNum(c.value)) return c;
+  const fallback = schedulerDetails(result).final_confidence;
+  if (isNum(fallback)) {
+    const hist = schedulerDetails(result).iteration_history;
+    return {
+      value: fallback,
+      threshold: 0.85,
+      converged: fallback >= 0.85,
+      passes: Array.isArray(hist) ? hist.length : undefined,
+      signals: undefined,
+      trajectory: Array.isArray(hist) ? hist.map((h) => h.confidence).filter(isNum) : undefined,
+    };
+  }
+  return null;
+}
+
+/** Debate summary: synthesis rationale plus per-case advocate/opposing arguments. */
+export function getDebate(result) {
+  const details = result?.agent_trace?.debate?.details;
+  if (!details || !Array.isArray(details.debate_rounds)) return null;
+  const titles = {};
+  (result.results || []).forEach((r) => {
+    titles[r.case_id] = r.title;
+  });
+  const cases = [];
+  let synthesis = null;
+  details.debate_rounds.forEach((round) => {
+    if (Array.isArray(round.entries)) {
+      round.entries.forEach((e) => {
+        cases.push({
+          case_id: e.case_id,
+          title: e.title || titles[e.case_id] || null,
+          for: e.advocate?.relevance_argument || null,
+          against: e.opposing?.counterargument || null,
+        });
+      });
+    }
+    if (round.type === 'synthesis' && round.result) synthesis = round.result;
+  });
+  if (!cases.length && !synthesis) return null;
+  return {
+    cases,
+    rationale: synthesis?.rationale || details.consensus_rationale || null,
+    final_ranking: synthesis?.final_ranking || details.final_ranking || null,
+  };
+}
+
+function stageTimings(result) {
+  const trace = result?.agent_trace || {};
+  return Object.entries(trace)
+    .filter(([, v]) => v && isNum(v.latency_ms))
+    .map(([name, v]) => ({ stage: name, latency_ms: v.latency_ms, status: v.status }));
+}
+
+function resolveMeta(result, opts = {}) {
+  const queryText = opts.queryText || result?.query_text || result?.query || '';
+  return {
+    query: queryText,
+    query_id: result?.query_id || null,
+    created_at: result?.created_at || opts.createdAt || null,
+    completed_at: result?.completed_at || opts.completedAt || null,
+    model: result?.llm_model || result?.model || opts.model || null,
+    processing_time_ms: isNum(result?.processing_time_ms) ? result.processing_time_ms : null,
+  };
+}
+
+function downloadBlob(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function fileStem(result) {
+  const id = String(result?.query_id || 'result').slice(0, 8);
+  return `verdicto-report-${id}`;
+}
+
+/** Download the full analysis as a JSON file. */
+export function downloadReportJSON(result, opts = {}) {
+  if (!result) return;
+  const meta = resolveMeta(result, opts);
+  const payload = {
+    generated_at: new Date().toISOString(),
+    generator: 'Verdicto research prototype',
+    ...meta,
+    status: result.status || null,
+    confidence: getConfidence(result),
+    results: result.results || [],
+    debate: getDebate(result),
+    timings: stageTimings(result),
+    trace: result.agent_trace || null,
+    disclaimer: DISCLAIMER,
+  };
+  downloadBlob(`${fileStem(result)}.json`, new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+}
+
+function componentsHtml(components) {
+  if (!components || typeof components !== 'object') return '';
+  const rows = ['citation', 'bench', 'recency', 'domain', 'factual']
+    .filter((k) => isNum(components[k]))
+    .map((k) => `<span class="comp"><b>${esc(k)}</b> ${components[k].toFixed(2)}</span>`);
+  return rows.length ? `<div class="comps">${rows.join('')}</div>` : '';
+}
+
+function buildReportHtml(result, opts = {}) {
+  const meta = resolveMeta(result, opts);
+  const conf = getConfidence(result);
+  const debate = getDebate(result);
+  const timings = stageTimings(result);
+  const when = meta.completed_at || meta.created_at;
+  const dateStr = when ? new Date(when).toLocaleString() : new Date().toLocaleString();
+  const rows = result.results || [];
+
+  const caseHtml = rows
+    .map((r) => {
+      const ratio = r.ratio_decidendi ? `<p><b>Ratio decidendi.</b> ${esc(r.ratio_decidendi).slice(0, 900)}</p>` : '';
+      const relief = r.relief ? `<p><b>Relief.</b> ${esc(r.relief).slice(0, 500)}</p>` : '';
+      const issues =
+        Array.isArray(r.matched_issues) && r.matched_issues.length
+          ? `<p><b>Matched issues.</b> ${r.matched_issues.map(esc).join('; ')}</p>`
+          : '';
+      const scores = [
+        isNum(r.final_score) ? `final ${r.final_score.toFixed(3)}` : null,
+        isNum(r.relevance_score) ? `relevance ${r.relevance_score.toFixed(3)}` : null,
+        isNum(r.authority_score) ? `authority ${r.authority_score.toFixed(3)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const sub = [r.citation, r.year, r.bench && `Bench: ${r.bench}`].filter(Boolean).map(esc).join(' · ');
+      return `<section class="case">
+        <h3><span class="rank">#${esc(r.rank)}</span> ${esc(r.title)}</h3>
+        <div class="sub">${sub}</div>
+        <div class="scores">${scores}</div>
+        ${componentsHtml(r.score_components)}
+        ${issues}${ratio}${relief}
+      </section>`;
+    })
+    .join('');
+
+  const confHtml = conf
+    ? `<p><b>${pct(conf.value)}</b> (${fmt3(conf.value)}) against a convergence threshold of ${pct(conf.threshold ?? 0.85)} &mdash; ${
+        conf.converged ? 'converged' : 'did not converge; best pass kept'
+      }${conf.passes ? `; ${esc(conf.passes)} pass${conf.passes === 1 ? '' : 'es'}` : ''}.</p>` +
+      (conf.signals
+        ? `<p class="muted">Signals: ${Object.entries(conf.signals)
+            .filter(([, v]) => isNum(v))
+            .map(([k, v]) => `${esc(k)} ${v.toFixed(2)}`)
+            .join(' · ')}</p>`
+        : '')
+    : '<p class="muted">Confidence not available for this run.</p>';
+
+  const debateHtml = debate
+    ? (debate.rationale ? `<p><b>Synthesis.</b> ${esc(debate.rationale)}</p>` : '') +
+      debate.cases
+        .map(
+          (c) => `<div class="deb"><b>${esc(c.title || c.case_id)}</b>
+            ${c.for ? `<p><span class="tag for">For</span> ${esc(c.for)}</p>` : ''}
+            ${c.against ? `<p><span class="tag against">Against</span> ${esc(c.against)}</p>` : ''}</div>`,
+        )
+        .join('')
+    : '<p class="muted">Debate stage was not run for this query.</p>';
+
+  const timingHtml = timings.length
+    ? `<table><tr><th>Stage</th><th>Time</th></tr>${timings
+        .map((t) => `<tr><td>${esc(t.stage)}</td><td>${(t.latency_ms / 1000).toFixed(2)} s</td></tr>`)
+        .join('')}</table>`
+    : '';
+
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Verdicto report ${esc(String(meta.query_id || '').slice(0, 8))}</title>
+<style>
+  body{font-family:Georgia,'Times New Roman',serif;color:#111;max-width:800px;margin:2rem auto;padding:0 1.5rem;line-height:1.5;font-size:13px}
+  h1{font-size:22px;margin:0 0 4px} h2{font-size:15px;border-bottom:1px solid #999;padding-bottom:3px;margin-top:26px}
+  h3{font-size:14px;margin:0 0 2px} .rank{color:#7a5c00}
+  .meta{color:#444;font-size:12px} .muted{color:#666} .sub{color:#444;font-size:12px} .scores{font-family:monospace;font-size:12px;margin:3px 0}
+  .case{border:1px solid #ccc;border-radius:4px;padding:10px 12px;margin:10px 0;page-break-inside:avoid}
+  .case p{margin:5px 0}
+  .comps{margin:4px 0}.comp{display:inline-block;font-family:monospace;font-size:11px;background:#eee;border-radius:3px;padding:1px 6px;margin-right:5px}
+  .deb{margin:8px 0;page-break-inside:avoid}.deb p{margin:3px 0}
+  .tag{font-size:10px;font-weight:bold;text-transform:uppercase;padding:1px 5px;border-radius:3px;color:#fff}
+  .for{background:#2e7d32}.against{background:#b23b3b}
+  table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:3px 10px;text-align:left;font-size:12px}
+  .disc{margin-top:30px;border-top:1px solid #999;padding-top:8px;font-size:11px;color:#555}
+  .bar{margin-bottom:16px;font-family:sans-serif;font-size:12px}
+  @media print{.bar{display:none}body{margin:0;padding:0}}
+</style></head><body>
+<div class="bar"><button onclick="window.print()">Print / Save as PDF</button></div>
+<h1>Verdicto &mdash; Precedent Research Report</h1>
+<div class="meta">${esc(dateStr)}${meta.model ? ` · Model: ${esc(meta.model)}` : ''}${
+    meta.processing_time_ms ? ` · Run time ${(meta.processing_time_ms / 1000).toFixed(1)} s` : ''
+  }${meta.query_id ? ` · Run ${esc(meta.query_id)}` : ''}</div>
+<h2>Query</h2><p>${meta.query ? esc(meta.query) : '<span class="muted">Query text not available for this run.</span>'}</p>
+<h2>Ranked precedents (${rows.length})</h2>${caseHtml || '<p class="muted">No precedents returned.</p>'}
+<h2>Confidence</h2>${confHtml}
+<h2>Debate summary</h2>${debateHtml}
+${timingHtml ? `<h2>Timings</h2>${timingHtml}` : ''}
+<div class="disc">${esc(DISCLAIMER)}</div>
+</body></html>`;
+}
+
+/** Open a clean printable report in a new window; the user saves it as PDF from the print dialog. */
+export function openPrintableReport(result, opts = {}) {
+  if (!result) return false;
+  const w = window.open('', '_blank');
+  if (!w) return false; // popup blocked
+  w.document.open();
+  w.document.write(buildReportHtml(result, opts));
+  w.document.close();
+  w.focus();
+  setTimeout(() => {
+    try {
+      w.print();
+    } catch {
+      /* user can use the Print button in the page */
+    }
+  }, 400);
+  return true;
+}

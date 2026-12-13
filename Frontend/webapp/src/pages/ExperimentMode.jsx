@@ -1,101 +1,172 @@
-import React, { useState } from 'react';
-import { Microscope, SplitSquareHorizontal, ToggleLeft } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Microscope, Zap, Scale, Loader2, Play } from 'lucide-react';
+import { queryLegalCases, getQueryStatus, getQuery } from '../lib/apiClient';
+
+const SAMPLE =
+  'Can a company that never signed the arbitration agreement be joined to the arbitration because it belongs to the same corporate group as the signatory?';
+
+const POLL_MS = 1500;
+const TOP_N = 5;
+
+const MODES = [
+  { key: 'fast', label: 'Fast', sub: 'Retrieval and weighting only, debate off', icon: Zap, options: { enable_debate: false }, color: 'var(--secondary)' },
+  { key: 'full', label: 'Full', sub: 'All agents including the for-and-against debate', icon: Scale, options: { enable_debate: true }, color: 'var(--primary)' },
+];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const confidenceOf = (res) => {
+  const v = res?.confidence?.value ?? res?.agent_trace?.scheduler?.details?.final_confidence;
+  return typeof v === 'number' ? v : null;
+};
 
 const ExperimentMode = () => {
-  const [activeTab, setActiveTab] = useState('ablation');
+  const [queryText, setQueryText] = useState('');
+  const [runs, setRuns] = useState({ fast: null, full: null }); // { state, result, error, wallMs }
+  const [running, setRunning] = useState(false);
+  const cancelled = useRef(false);
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', height: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderBottom: '1px solid var(--outline-variant-ghost)', paddingBottom: '1.5rem' }}>
+  useEffect(() => () => { cancelled.current = true; }, []);
+
+  const setRun = (key, patch) => setRuns((r) => ({ ...r, [key]: { ...(r[key] || {}), ...patch } }));
+
+  const runOne = async (mode) => {
+    const started = Date.now();
+    setRun(mode.key, { state: 'running', result: null, error: null, wallMs: null });
+    try {
+      const submitted = await queryLegalCases({ query: queryText.trim(), options: mode.options });
+      let status = submitted.status;
+      while (status !== 'complete' && status !== 'failed') {
+        if (cancelled.current) return false;
+        await sleep(POLL_MS);
+        status = (await getQueryStatus(submitted.query_id)).status;
+      }
+      if (status === 'failed') throw new Error('The pipeline reported a failure for this run.');
+      const result = await getQuery(submitted.query_id);
+      setRun(mode.key, { state: 'done', result, wallMs: Date.now() - started });
+      return true;
+    } catch (e) {
+      setRun(mode.key, { state: 'error', error: e.message || 'Run failed' });
+      return false;
+    }
+  };
+
+  const start = async () => {
+    if (queryText.trim().length < 5 || running) return;
+    setRunning(true);
+    setRuns({ fast: null, full: null });
+    // Sequential on purpose: both modes share one local LLM, so parallel runs would distort the timings.
+    for (const mode of MODES) {
+      const ok = await runOne(mode);
+      if (!ok && cancelled.current) break;
+    }
+    setRunning(false);
+  };
+
+  const topIds = (key) => (runs[key]?.result?.results || []).slice(0, TOP_N).map((r) => r.case_id);
+  const bothDone = runs.fast?.state === 'done' && runs.full?.state === 'done';
+  const overlap = bothDone ? topIds('fast').filter((id) => topIds('full').includes(id)).length : null;
+  const sameOrder = bothDone ? topIds('fast').every((id, i) => id === topIds('full')[i]) : null;
+  const procMs = (key) => runs[key]?.result?.processing_time_ms;
+
+  const renderColumn = (mode) => {
+    const run = runs[mode.key];
+    const Icon = mode.icon;
+    const other = topIds(mode.key === 'fast' ? 'full' : 'fast');
+    return (
+      <div key={mode.key} className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container)', display: 'flex', flexDirection: 'column', gap: '1rem', minWidth: 0 }}>
         <div>
-          <h2 className="newsreader" style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.5rem' }}>
-            <Microscope size={24} style={{ color: 'var(--tertiary)' }}/> Experimentation Suite
-          </h2>
-          <p className="body-md">Advanced research features for testing multi-agent capabilities and paper publication ablation studies.</p>
+          <h3 className="newsreader" style={{ fontSize: '1.5rem', color: mode.color, display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Icon size={20} /> {mode.label} mode
+          </h3>
+          <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>{mode.sub}</div>
         </div>
-        <div style={{ display: 'flex', gap: '1rem', backgroundColor: 'var(--surface-container-low)', padding: '0.5rem', borderRadius: '4px' }}>
-          <button className={`nav-link ${activeTab === 'ablation' ? 'active' : ''}`} style={{ border: 'none', background: activeTab === 'ablation' ? 'var(--primary-container)' : 'transparent', color: activeTab === 'ablation' ? 'var(--primary)' : 'var(--on-surface-variant)' }} onClick={() => setActiveTab('ablation')}>
-            <ToggleLeft size={16}/> Ablation Module
-          </button>
-          <button className={`nav-link ${activeTab === 'comparison' ? 'active' : ''}`} style={{ border: 'none', background: activeTab === 'comparison' ? 'var(--primary-container)' : 'transparent', color: activeTab === 'comparison' ? 'var(--primary)' : 'var(--on-surface-variant)' }} onClick={() => setActiveTab('comparison')}>
-            <SplitSquareHorizontal size={16}/> Side-by-Side Comparison
-          </button>
-        </div>
-      </div>
 
-      <div style={{ flex: 1, display: 'flex', gap: '2rem' }}>
-        {activeTab === 'ablation' && (
-          <>
-            <div style={{ flex: '0 0 350px', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-              <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                <h3 className="newsreader" style={{ fontSize: '1.25rem' }}>Algorithm Capabilities</h3>
-                
-                {[
-                  { name: 'Debater Subsystem', desc: 'Disables constructive/adversarial rounds. Uses flat similarity ranking only.', checked: true },
-                  { name: 'Structural Similarity', desc: 'Discards vector structural overlap, relies purely on TF-IDF semantic matching.', checked: false },
-                  { name: 'Dynamic Scheduler', desc: 'Forces static 1-pass execution instead of letting the evaluator loop until variance convergence.', checked: true }
-                ].map((ablation, i) => (
-                  <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid var(--outline-variant-ghost)', paddingBottom: '1rem' }}>
-                    <div>
-                      <div style={{ fontSize: '0.875rem', fontWeight: 600, color: ablation.checked ? 'var(--on-surface)' : 'var(--on-surface-variant)', marginBottom: '4px' }}>
-                        {ablation.name}
-                      </div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', maxWidth: '240px' }}>
-                        {ablation.desc}
-                      </div>
-                    </div>
-                    {ablation.checked ? (
-                      <div style={{ width: '36px', height: '18px', backgroundColor: 'var(--primary)', borderRadius: '9px', position: 'relative', cursor: 'pointer' }}>
-                        <div style={{ position: 'absolute', right: '2px', top: '2px', width: '14px', height: '14px', backgroundColor: 'var(--primary-container)', borderRadius: '50%' }}></div>
-                      </div>
-                    ) : (
-                      <div style={{ width: '36px', height: '18px', backgroundColor: 'var(--surface-container-high)', borderRadius: '9px', position: 'relative', cursor: 'pointer' }}>
-                        <div style={{ position: 'absolute', left: '2px', top: '2px', width: '14px', height: '14px', backgroundColor: 'var(--on-surface-variant)', borderRadius: '50%' }}></div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-                
-                <button className="btn-primary" style={{ marginTop: 'auto' }}>Run Ablation Test</button>
-              </div>
-            </div>
-
-            <div className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container-lowest)', border: '1px dashed var(--outline-variant-ghost)', display: 'flex', justifyContent: 'center', alignItems: 'center', flexDirection: 'column', textAlign: 'center' }}>
-              <Microscope size={40} style={{ color: 'var(--tertiary)', marginBottom: '1.5rem', opacity: 0.5 }}/>
-              <div className="newsreader" style={{ fontSize: '1.5rem', marginBottom: '0.5rem' }}>Select constraints & execute to view delta</div>
-              <p className="body-md" style={{ maxWidth: '400px' }}>The system will run a parallel analysis using the identical benchmark set but omitting the selected cognitive modules. You can then measure accuracy loss for paper data.</p>
-            </div>
-          </>
-        )}
-
-        {activeTab === 'comparison' && (
-          <div style={{ display: 'flex', gap: '2rem', width: '100%' }}>
-            <div className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container)', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-              <h3 className="newsreader" style={{ fontSize: '1.5rem', color: 'var(--secondary)' }}>Standard Run (10 Iters)</h3>
-              <ul style={{ paddingLeft: '1.25rem', fontSize: '0.875rem', color: 'var(--on-surface)', lineHeight: '1.8' }}>
-                <li>Evaluator Threshold: 0.10</li>
-                <li>Outcome Confidence: <strong style={{ color: 'var(--primary)' }}>92.4%</strong></li>
-                <li>Debate Triggered: Round 2 & 3</li>
-                <li>Precedents: <em>Smith (98%)</em>, <em>Torres (94%)</em></li>
-              </ul>
-            </div>
-            <div className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container-low)', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-              <h3 className="newsreader" style={{ fontSize: '1.5rem', color: 'var(--error)' }}>Ablated Run (No Scheduler)</h3>
-              <ul style={{ paddingLeft: '1.25rem', fontSize: '0.875rem', color: 'var(--on-surface)', lineHeight: '1.8' }}>
-                <li>Evaluator Threshold: N/A</li>
-                <li>Outcome Confidence: <strong style={{ opacity: 0.6 }}>68.1%</strong></li>
-                <li>Debate Triggered: None (Flat Vector)</li>
-                <li>Precedents: <em>Doe (82%)</em>, <em>Smith (79%)</em></li>
-              </ul>
-              
-              <div style={{ padding: '1rem', backgroundColor: 'rgba(255, 180, 171, 0.1)', borderLeft: '2px solid var(--error)', fontSize: '0.875rem', marginTop: 'auto' }}>
-                <strong style={{ display: 'block', color: 'var(--error)', marginBottom: '4px' }}>ANALYSIS DELTA</strong>
-                Confidence drops 24 points. Precedent retrieval hallucinates context due to lack of Debate error-correction.
-              </div>
-            </div>
+        {!run && <div style={{ fontSize: '0.875rem', color: 'var(--on-surface-variant)' }}>{running ? 'Waiting for the other mode to finish…' : 'Not run yet.'}</div>}
+        {run?.state === 'running' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.875rem', color: 'var(--secondary)' }}>
+            <Loader2 size={16} className="exp-spin" /> Running…
           </div>
         )}
+        {run?.state === 'error' && <div style={{ color: 'var(--error)', fontSize: '0.875rem' }}>{run.error}</div>}
+
+        {run?.state === 'done' && (
+          <>
+            <div style={{ display: 'flex', gap: '2rem' }}>
+              <div>
+                <div style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>PIPELINE TIME</div>
+                <div style={{ fontSize: '1.5rem', fontFamily: 'monospace', fontWeight: 700 }}>
+                  {typeof procMs(mode.key) === 'number' ? `${(procMs(mode.key) / 1000).toFixed(1)} s` : `${(run.wallMs / 1000).toFixed(1)} s`}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '0.65rem', color: 'var(--tertiary)' }}>CONFIDENCE</div>
+                <div style={{ fontSize: '1.5rem', fontFamily: 'monospace', fontWeight: 700 }}>
+                  {confidenceOf(run.result) !== null ? `${Math.round(confidenceOf(run.result) * 100)}%` : '—'}
+                </div>
+              </div>
+            </div>
+            <ol style={{ margin: 0, paddingLeft: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {(run.result.results || []).slice(0, TOP_N).map((r) => {
+                const shared = bothDone && other.includes(r.case_id);
+                return (
+                  <li key={r.case_id} style={{ fontSize: '0.85rem' }}>
+                    <span style={{ color: shared ? 'var(--on-surface)' : 'var(--secondary)' }}>{r.title}</span>
+                    <span style={{ color: 'var(--on-surface-variant)', fontSize: '0.75rem' }}> · {r.year} · {typeof r.final_score === 'number' ? r.final_score.toFixed(3) : '—'}</span>
+                    {bothDone && !shared && <span className="chip" style={{ marginLeft: '6px', fontSize: '0.6rem', whiteSpace: 'nowrap' }}>only here</span>}
+                  </li>
+                );
+              })}
+            </ol>
+          </>
+        )}
       </div>
+    );
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', height: '100%', paddingBottom: '3rem' }}>
+      <div style={{ borderBottom: '1px solid var(--outline-variant-ghost)', paddingBottom: '1.5rem' }}>
+        <h2 className="newsreader" style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.5rem' }}>
+          <Microscope size={24} style={{ color: 'var(--tertiary)' }} /> Compare Modes
+        </h2>
+        <p className="body-md">
+          Run the same question through the fast pipeline (no debate) and the full pipeline, then compare time and the top {TOP_N} precedents. This shows what the debate stage costs and what it changes.
+        </p>
+      </div>
+
+      <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <textarea
+          className="docket-input"
+          rows={3}
+          placeholder="Type a legal question…"
+          value={queryText}
+          onChange={(e) => setQueryText(e.target.value)}
+          disabled={running}
+          style={{ width: '100%', resize: 'vertical' }}
+        />
+        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+          <button className="btn-primary" style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '8px' }} onClick={start} disabled={running || queryText.trim().length < 5}>
+            {running ? <Loader2 size={16} className="exp-spin" /> : <Play size={16} />} {running ? 'Running both modes…' : 'Run both modes'}
+          </button>
+          <button className="icon-btn" onClick={() => setQueryText(SAMPLE)} disabled={running}>Use a sample question</button>
+          <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>The modes run one after the other because they share one local model. Total time depends on machine load; allow one to two minutes.</span>
+        </div>
+      </div>
+
+      {bothDone && (
+        <div className="insight-card" style={{ backgroundColor: 'var(--surface-container-low)', borderLeft: '3px solid var(--secondary)', fontSize: '0.9rem', lineHeight: 1.7 }}>
+          <strong>Result.</strong>{' '}
+          {overlap} of the top {TOP_N} precedents are the same in both modes{sameOrder ? ', in the same order' : overlap === TOP_N ? ', but in a different order' : ''}.{' '}
+          {typeof procMs('fast') === 'number' && typeof procMs('full') === 'number' && procMs('fast') > 0
+            ? `The fast run took ${(procMs('fast') / 1000).toFixed(1)} s and the full run ${(procMs('full') / 1000).toFixed(1)} s (${(procMs('full') / procMs('fast')).toFixed(1)}× longer).`
+            : ''}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: '1.5rem' }}>{MODES.map(renderColumn)}</div>
+
+      <style>{`@keyframes exp-spin { to { transform: rotate(360deg); } } .exp-spin { animation: exp-spin 1s linear infinite; }`}</style>
     </div>
   );
 };
