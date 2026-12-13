@@ -6,6 +6,8 @@
  * included when present and silently omitted when not. Nothing is invented.
  */
 
+import { tidyText } from '../components/results/format';
+
 const DISCLAIMER =
   'Research prototype. Output is machine-generated from a Supreme Court of India corpus, is not legal advice, and must be verified against the primary sources.';
 
@@ -138,6 +140,13 @@ function componentsHtml(components) {
   return rows.length ? `<div class="comps">${rows.join('')}</div>` : '';
 }
 
+/** Full text, never truncated: one <p> per paragraph so long sections wrap across pages. */
+function longSection(label, text) {
+  const paras = tidyText(text).split(/\n{2,}/).filter(Boolean);
+  if (!paras.length) return '';
+  return `<div class="long"><p><b>${esc(label)}.</b> ${esc(paras[0])}</p>${paras.slice(1).map((p) => `<p>${esc(p)}</p>`).join('')}</div>`;
+}
+
 function buildReportHtml(result, opts = {}) {
   const meta = resolveMeta(result, opts);
   const conf = getConfidence(result);
@@ -149,8 +158,8 @@ function buildReportHtml(result, opts = {}) {
 
   const caseHtml = rows
     .map((r) => {
-      const ratio = r.ratio_decidendi ? `<p><b>Ratio decidendi.</b> ${esc(r.ratio_decidendi).slice(0, 900)}</p>` : '';
-      const relief = r.relief ? `<p><b>Relief.</b> ${esc(r.relief).slice(0, 500)}</p>` : '';
+      const ratio = longSection('Ratio decidendi', r.ratio_decidendi);
+      const relief = longSection('Relief', r.relief);
       const issues =
         Array.isArray(r.matched_issues) && r.matched_issues.length
           ? `<p><b>Matched issues.</b> ${r.matched_issues.map(esc).join('; ')}</p>`
@@ -208,8 +217,9 @@ function buildReportHtml(result, opts = {}) {
   h1{font-size:22px;margin:0 0 4px} h2{font-size:15px;border-bottom:1px solid #999;padding-bottom:3px;margin-top:26px}
   h3{font-size:14px;margin:0 0 2px} .rank{color:#7a5c00}
   .meta{color:#444;font-size:12px} .muted{color:#666} .sub{color:#444;font-size:12px} .scores{font-family:monospace;font-size:12px;margin:3px 0}
-  .case{border:1px solid #ccc;border-radius:4px;padding:10px 12px;margin:10px 0;page-break-inside:avoid}
-  .case p{margin:5px 0}
+  .case{border:1px solid #ccc;border-radius:4px;padding:10px 12px;margin:10px 0}
+  .case h3,.case .sub,.case .scores{page-break-after:avoid}
+  .case p{margin:5px 0;overflow-wrap:break-word;orphans:3;widows:3}
   .comps{margin:4px 0}.comp{display:inline-block;font-family:monospace;font-size:11px;background:#eee;border-radius:3px;padding:1px 6px;margin-right:5px}
   .deb{margin:8px 0;page-break-inside:avoid}.deb p{margin:3px 0}
   .tag{font-size:10px;font-weight:bold;text-transform:uppercase;padding:1px 5px;border-radius:3px;color:#fff}

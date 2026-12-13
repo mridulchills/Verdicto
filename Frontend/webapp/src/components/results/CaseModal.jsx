@@ -24,7 +24,7 @@ const LongText = ({ text, limit = 900 }) => {
       <div className={`case-text ${long && !more ? 'clamped' : ''}`}>{tidy}</div>
       {long && (
         <button type="button" className="link-btn" style={{ marginTop: '0.5rem', fontSize: '0.8rem' }} onClick={() => setMore((m) => !m)}>
-          {more ? 'Show less' : 'Show full text'}
+          {more ? 'Show less' : 'Show more'}
         </button>
       )}
     </div>

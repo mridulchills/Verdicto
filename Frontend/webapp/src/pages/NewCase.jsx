@@ -103,7 +103,7 @@ const NewCasePage = () => {
             <input 
                type="file" 
                multiple 
-               ref={fileInputRef} 
+               ref={fileInputRef} id="case-files" name="case-files" 
                style={{ display: 'none' }} 
                onChange={handleFileChange}
                accept=".pdf,.docx,.txt"
@@ -168,7 +168,7 @@ const NewCasePage = () => {
              </button>
           </div>
           
-          <textarea 
+          <textarea id="case-query" name="case-query"
             className="docket-input"
             value={queryText}
             placeholder="Type or paste case facts, legal queries, or constraints here. Alternatively, upload documents to auto-extract the factual matrix."

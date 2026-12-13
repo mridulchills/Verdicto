@@ -27,7 +27,7 @@ const Topbar = ({ onSearch }) => {
           <input 
             className="docket-input" 
             readOnly
-            aria-label="Open the command palette"
+            id="global-search" name="global-search" aria-label="Open the command palette"
             placeholder="Jump to a page or past run…  ⌘K"
             onClick={onSearch}
             onFocus={onSearch}

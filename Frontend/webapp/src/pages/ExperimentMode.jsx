@@ -141,6 +141,7 @@ const ExperimentMode = () => {
       <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
         <textarea
           className="docket-input"
+          id="experiment-query" name="experiment-query"
           rows={3}
           placeholder="Type a legal question…"
           value={queryText}

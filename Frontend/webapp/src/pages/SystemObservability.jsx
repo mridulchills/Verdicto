@@ -100,7 +100,7 @@ const SystemObservability = () => {
             {[
               { name: 'PostgreSQL Database', key: 'database', desc: 'Stores case metadata, query history, and full-text search indexes.' },
               { name: 'FAISS Vector Index', key: 'faiss', desc: `In-memory index for semantic similarity search${typeof faissCount === 'number' ? ` across ${faissCount.toLocaleString()} case embeddings` : ''}.` },
-              { name: 'Redis Cache', key: 'redis', desc: 'Task queue and session caching for async pipeline jobs.' },
+              { name: 'Redis Cache', key: 'redis', desc: 'Optional cache; health-checked only. Analyses run in-process in the API.' },
               { name: 'Language Model', key: 'llm', value: llmValue, desc: `Ollama${llmModel ? ` · ${llmModel}` : ''} (runs locally, no external API calls)` }
             ].map((svc) => {
               const val = svc.value || health?.[svc.key] || 'unknown';

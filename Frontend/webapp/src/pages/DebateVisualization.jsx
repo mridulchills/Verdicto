@@ -349,7 +349,7 @@ const DebateVisualization = () => {
           <select
             value={selectedId ?? ''}
             onChange={e => { setIsLive(false); setSelectedId(e.target.value); }}
-            aria-label="Choose a run"
+            id="debate-run" name="debate-run" aria-label="Choose a run"
             style={{ maxWidth: '420px', padding: '0.5rem 0.75rem', backgroundColor: 'var(--surface-container-lowest)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant-ghost)', borderRadius: '4px' }}
           >
             {!runs.some(q => q.query_id === selectedId) && selectedId && <option value={selectedId}>Current run</option>}
