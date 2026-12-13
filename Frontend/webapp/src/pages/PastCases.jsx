@@ -101,13 +101,13 @@ const PastCases = () => {
             <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--on-surface-variant)' }} />
             <input
               className="docket-input"
-              placeholder="Search query or precedent..."
+              id="past-search" name="past-search" placeholder="Search query or precedent..."
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               style={{ paddingLeft: '2.5rem', backgroundColor: 'var(--surface-container-lowest)', border: '1px solid var(--outline-variant-ghost)', borderRadius: '4px' }}
             />
           </div>
-          <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by status" style={selectStyle}>
+          <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} id="status-filter" name="status-filter" aria-label="Filter by status" style={selectStyle}>
             <option value="all">All statuses</option>
             <option value="complete">Complete</option>
             <option value="processing">Processing</option>

@@ -44,6 +44,8 @@ const PaletteBody = ({ onClose }) => {
       <div className="cmd-k-palette" onClick={e => e.stopPropagation()}>
         <input
           autoFocus
+          id="cmdk-filter"
+          name="cmdk-filter"
           className="cmd-k-input"
           placeholder="Go to a page or open a recent analysis…"
           value={filter}
