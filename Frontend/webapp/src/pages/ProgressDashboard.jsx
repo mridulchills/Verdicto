@@ -5,7 +5,14 @@ import StateCard from '../components/results/StateCard';
 import { queryLegalCases, getQueryStatus, getQuery } from '../lib/apiClient';
 import { questionLabel } from '../lib/questionDisplay';
 import LiveDebate from '../components/progress/LiveDebate';
-import { RUN_ESTIMATE, formatConfidence } from '../components/results/format';
+import { RUN_ESTIMATE, formatConfidence, isNum, normalizeConfidence } from '../components/results/format';
+import PassRows from '../components/results/PassRows';
+import { buildPasses, loopSummary, stopReason } from '../components/results/loop';
+
+// After the last pass is shown, hold this long before opening Results on its own.
+const HOLD_SECONDS = 4;
+// Delay between passes when the finished loop is shown one row at a time.
+const REVEAL_MS = 900;
 
 const ProgressDashboard = () => {
   const navigate = useNavigate();
@@ -72,12 +79,8 @@ const ProgressDashboard = () => {
   }, [apiResult, activeQueryText, navigate]);
   const goRef = useRef(goToResults);
   useEffect(() => { goRef.current = goToResults; }, [goToResults]);
-  useEffect(() => {
-    if (apiResult?.status === 'complete') {
-      const timer = setTimeout(() => goRef.current(), 1500);
-      return () => clearTimeout(timer);
-    }
-  }, [apiResult?.status, apiResult?.query_id]);
+  const [secsLeft, setSecsLeft] = useState(HOLD_SECONDS);
+  const leftRef = useRef(false);
 
   useEffect(() => {
     // Submit only what this visit asked for (New Case passes the text in navigation state).
@@ -343,17 +346,43 @@ const ProgressDashboard = () => {
   const confThreshold = typeof finalConf?.threshold === 'number' ? finalConf.threshold : null;
   const liveNeedsRefinement = liveTrace.evaluator?.details?.needs_refinement ?? false;
   const loopActive = liveNeedsRefinement && !isFinished;
+  const loopNeedsMore = liveNeedsRefinement;
   const debateInProgress = liveTrace.debate?.status === 'in_progress';
   const debateLive = Array.isArray(apiResult?.debate_live) ? apiResult.debate_live : [];
 
-  // Passes: exact list (with actions) once the scheduler finishes, else what the evaluator has reported so far
-  const history = Array.isArray(liveTrace.scheduler?.details?.iteration_history) ? liveTrace.scheduler.details.iteration_history : null;
-  const passes = history && history.length
-    ? history.map(h => ({ n: h.iteration, action: h.action, confidence: typeof h.confidence === 'number' ? h.confidence : null }))
-    : livePasses.map((p, i) => ({ n: i + 1, action: i === 0 ? 'initial' : null, confidence: p.confidence }));
-  const schedulerIters = liveTrace.scheduler?.details?.iterations;
-  const passCount = typeof finalConf?.passes === 'number' ? finalConf.passes : (typeof schedulerIters === 'number' ? schedulerIters : passes.length);
-  const bestPass = typeof finalConf?.best_pass === 'number' ? finalConf.best_pass : null;
+  // Confidence loop. Live: one row per evaluator result. Once the scheduler finishes, the exact list
+  // (action, reason, skipped remedies) from the API, shown one row at a time so the passes are seen.
+  const loopNorm = apiResult?.status === 'complete' || liveTrace.scheduler?.status === 'complete' ? normalizeConfidence(apiResult) : null;
+  const fullRows = loopNorm ? buildPasses(loopNorm) : [];
+  const liveRows = buildPasses({ trajectory: livePasses.map(p => p.confidence) });
+  const fullMode = fullRows.length > 0;
+  const allRows = fullMode ? fullRows : liveRows;
+  const [revealed, setRevealed] = useState(0);
+  const shown = fullMode ? Math.min(fullRows.length, Math.max(revealed, liveRows.length)) : liveRows.length;
+  const loopRows = allRows.slice(0, shown);
+  const loopThreshold = isNum(loopNorm?.threshold) ? loopNorm.threshold : (confThreshold ?? 0.85);
+  const loopDone = apiResult?.status === 'complete' && (!fullMode || shown >= fullRows.length);
+  const loopFinal = loopDone && loopNorm ? loopSummary(loopNorm) : null;
+  const loopStop = loopDone && loopNorm ? stopReason({ converged: loopNorm.converged, threshold: loopNorm.threshold, rows: fullRows }) : null;
+  const passCount = loopNorm?.passes ?? (typeof liveTrace.scheduler?.details?.iterations === 'number' ? liveTrace.scheduler.details.iterations : liveRows.length);
+  const bestPass = loopNorm?.bestPass ?? null;
+
+  useEffect(() => {
+    if (!fullMode || shown >= fullRows.length) return;
+    const t = setTimeout(() => setRevealed(shown + 1), REVEAL_MS);
+    return () => clearTimeout(t);
+  }, [fullMode, shown, fullRows.length]);
+
+  // Hold a few seconds on the finished loop, then open Results (the button skips the wait).
+  useEffect(() => {
+    if (!loopDone) return;
+    const id = setInterval(() => setSecsLeft(v => Math.max(0, v - 1)), 1000);
+    return () => clearInterval(id);
+  }, [loopDone]);
+  useEffect(() => {
+    if (loopDone && secsLeft <= 0 && !leftRef.current) { leftRef.current = true; goRef.current(); }
+  }, [loopDone, secsLeft]);
+
 
   // Planner output (real values from the trace). Lists only exist on newer backends; otherwise show counts.
   const plannerEntry = liveTrace.query_planner?.status === 'complete' ? liveTrace.query_planner.details : null;
@@ -456,8 +485,10 @@ const ProgressDashboard = () => {
         }} />
 
         {apiResult?.status === 'complete' && (
-          <div style={{ zIndex: 1, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', padding: '0.6rem 1rem', borderRadius: '4px', border: '1px solid var(--secondary)', backgroundColor: 'var(--surface-container)' }}>
-            <span style={{ fontSize: '0.875rem', color: 'var(--secondary)', fontWeight: 600 }}>Analysis complete, opening results…</span>
+          <div style={{ zIndex: 1, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap', padding: '0.6rem 1rem', borderRadius: '4px', border: '1px solid var(--secondary)', backgroundColor: 'var(--surface-container)' }}>
+            <span style={{ fontSize: '0.875rem', color: 'var(--secondary)', fontWeight: 600 }}>
+              {loopDone ? `Analysis complete. Opening results in ${secsLeft} s` : 'Analysis complete. Replaying the confidence loop…'}
+            </span>
             <button onClick={goToResults} style={{ padding: '0.3rem 0.9rem', fontSize: '0.8rem', fontWeight: 600, backgroundColor: 'var(--secondary)', color: 'var(--surface)', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Open results now</button>
           </div>
         )}
@@ -587,6 +618,36 @@ const ProgressDashboard = () => {
 
       {/* Right Panel — live run state */}
       <div className="scrollbar-hide" style={{ flex: '0 0 320px', display: 'flex', flexDirection: 'column', gap: '1.5rem', overflowY: 'auto', minHeight: 0 }}>
+        <div className="insight-card" style={{ padding: '1.5rem', backgroundColor: 'var(--surface-container-low)', border: loopActive ? '1px solid var(--agent-scheduler)' : '1px solid transparent' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+            <span className="newsreader" style={{ fontSize: '1.25rem' }}>Confidence loop</span>
+            <RefreshCw size={16} className={!isFinished ? "spin-slow" : ""} style={{ color: 'var(--secondary)' }}/>
+          </div>
+          <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', marginBottom: '0.9rem', lineHeight: 1.5 }}>
+            Target {loopThreshold.toFixed(2)}. When confidence falls short, the scheduler diagnoses the weakest signal and re-runs one agent to fix it.
+          </div>
+          {loopRows.length === 0 ? (
+            <div style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)' }}>
+              {debateInProgress ? 'First pass is still running (debate in progress)...' : 'Waiting for the first evaluator result...'}
+            </div>
+          ) : (
+            <PassRows rows={loopRows.map(r => ({ ...r, kept: loopDone && r.kept }))} threshold={loopThreshold} />
+          )}
+          {!isFinished && loopRows.length > 0 && loopNeedsMore && (
+            <div style={{ fontSize: '0.75rem', color: 'var(--agent-scheduler)', marginTop: '0.75rem' }}>Below target: running the next pass…</div>
+          )}
+          {loopFinal && (
+            <div style={{ marginTop: '0.9rem', padding: '0.7rem 0.8rem', borderRadius: '4px', backgroundColor: 'var(--surface-container-lowest)', borderLeft: `3px solid ${loopNorm?.converged ? '#4ade80' : 'var(--secondary)'}` }}>
+              <div style={{ fontSize: '0.85rem', fontWeight: 700, color: loopNorm?.converged ? '#4ade80' : 'var(--secondary)' }}>{loopFinal}</div>
+              {loopStop && <div style={{ fontSize: '0.72rem', color: 'var(--on-surface-variant)', marginTop: '4px', lineHeight: 1.5 }}>{loopStop}</div>}
+            </div>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.75rem', fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>
+            <span>Passes: {passCount || '-'}</span>
+            <span>{bestPass != null && loopDone ? `Best: pass ${bestPass}` : 'Best pass: -'}</span>
+          </div>
+        </div>
+
         {plannerEntry && (
           <div className="insight-card" style={{ padding: '1.5rem', backgroundColor: 'var(--surface-container)', border: '1px solid var(--agent-planner)' }}>
             <h3 className="newsreader" style={{ fontSize: '1.25rem', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -657,31 +718,6 @@ const ProgressDashboard = () => {
           </div>
         </div>
 
-        <div className="insight-card" style={{ padding: '1.5rem', backgroundColor: 'var(--surface-container-low)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-            <span style={{ fontSize: '0.875rem', fontWeight: 600 }}>Scheduler Passes</span>
-            <RefreshCw size={16} className={!isFinished ? "spin-slow" : ""} style={{ color: 'var(--secondary)' }}/>
-          </div>
-          {passes.length === 0 ? (
-            <div style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)' }}>
-              {debateInProgress ? 'First pass is still running (debate in progress)...' : 'Waiting for the first evaluator result...'}
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              {passes.map(ps => (
-                <div key={ps.n} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', padding: '0.4rem 0.6rem', backgroundColor: 'var(--surface-container-lowest)', borderRadius: '4px', borderLeft: bestPass === ps.n ? '3px solid var(--secondary)' : '3px solid transparent' }}>
-                  <span style={{ color: 'var(--primary)', fontWeight: 600 }}>Pass {ps.n}</span>
-                  <span style={{ color: 'var(--on-surface-variant)' }}>{ps.action || 're-run'}</span>
-                  <span style={{ fontFamily: 'monospace', color: 'var(--agent-evaluator)' }}>{ps.confidence != null ? formatConfidence(ps.confidence) : '-'}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.75rem', fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>
-            <span>Passes: {passCount || '-'}</span>
-            <span>{bestPass != null ? `Best: pass ${bestPass}` : 'Best pass: -'}</span>
-          </div>
-        </div>
       </div>
       <style>{`
         @keyframes spin-slow { 100% { transform: rotate(360deg); } }
