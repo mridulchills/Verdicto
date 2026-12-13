@@ -56,6 +56,10 @@ class CaseResult(BaseModel):
     relevance_score: float = Field(ge=0.0, le=1.0)
     authority_score: float = Field(ge=0.0, le=1.0)
     final_score: float = Field(ge=0.0, le=1.0)
+    # The debate's own verdict, reported beside (never instead of) the score order.
+    # None / False for cases the debate did not cover.
+    debate_rank: int | None = None
+    debate_pick: bool = False
     matched_issues: list[str] = Field(default_factory=list)
     # Weighter components in [0,1]; None for runs stored before they were recorded.
     score_components: dict[str, float] | None = None

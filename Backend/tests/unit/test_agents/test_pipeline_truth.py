@@ -1,5 +1,5 @@
 """
-Tests for the "pipeline truth" fixes: monotone scores without floors, debated cases kept
+Tests for the "pipeline truth" fixes: scores that match rank without floors, debated cases kept
 after re-weighting, best-pass evaluator/confidence selection, score components, and the
 per-case issue grounding.
 """
@@ -17,36 +17,34 @@ from app.agents.evaluator import matched_issues_for_case
 from app.agents.precedent_weighter import PrecedentWeighterAgent
 from app.agents.scheduler import (
     SchedulerAgent,
-    _apply_debate_to_scores,
+    _debate_fields,
     _debated_first,
-    _monotone_non_increasing,
+    _order_by_score,
     confidence_from_trace,
 )
 
 
-# ── Score monotonicity ────────────────────────────────────────────────────────
+# ── Score ordering ────────────────────────────────────────────────────────────
 
 
 @given(st.lists(st.floats(min_value=0.0, max_value=1.0), min_size=0, max_size=12))
 @h_settings(max_examples=200)
-def test_monotone_fit_is_non_increasing_and_never_inflates(scores: list[float]) -> None:
-    out = _monotone_non_increasing(scores)
-    assert len(out) == len(scores)
-    assert all(a >= b - 1e-12 for a, b in zip(out, out[1:]))
-    if scores:
-        assert max(out) <= max(scores) + 1e-12
-        assert min(out) >= min(scores) - 1e-12
-        assert abs(sum(out) - sum(scores)) < 1e-9          # ties redistribute, never invent
+def test_order_by_score_is_non_increasing_and_invents_nothing(scores: list[float]) -> None:
+    cases = [{"case_id": str(i), "authority_score": v} for i, v in enumerate(scores)]
+    out = [c["authority_score"] for c in _order_by_score(cases)]
+    assert out == sorted(scores, reverse=True)       # same numbers, none averaged or added
 
 
-def test_monotone_fit_leaves_ordered_scores_unchanged() -> None:
-    assert _monotone_non_increasing([0.9, 0.8, 0.8, 0.1]) == [0.9, 0.8, 0.8, 0.1]
+def test_order_by_score_ties_only_equal_scores_and_keeps_weighter_order() -> None:
+    cases = [{"case_id": "a", "authority_score": 0.5}, {"case_id": "b", "authority_score": 0.8},
+             {"case_id": "c", "authority_score": 0.5}]
+    assert [c["case_id"] for c in _order_by_score(cases)] == ["b", "a", "c"]
 
 
-def test_monotone_fit_ties_a_promoted_case_with_the_case_it_jumped() -> None:
-    # Debate promoted the 0.60 case above the 0.80 case: tied at the mean, not inflated.
-    out = _monotone_non_increasing([0.60, 0.80, 0.50])
-    assert out == [0.70, 0.70, 0.50]
+def test_debate_fields() -> None:
+    assert _debate_fields("c2", ["c2", "c1"]) == (1, True)
+    assert _debate_fields("c1", ["c2", "c1"]) == (2, False)
+    assert _debate_fields("c9", ["c2", "c1"]) == (None, False)
 
 
 # ── Fixtures for a full scheduler run with mocked agents ──────────────────────
@@ -133,20 +131,26 @@ def test_scores_have_no_artificial_floor_and_are_monotone() -> None:
     assert scores[0] < 0.75 and scores[1] < 0.70 and scores[2] < 0.65
 
 
-def test_debate_reorder_keeps_scores_monotone_without_inflation() -> None:
-    # Debate promotes c3 to rank 1 and demotes c1 (the weighter's top case).
+def test_debate_verdict_never_reorders_or_alters_scores() -> None:
+    # Debate prefers c3 over c1 (the weighter's top case): list stays in score order and
+    # the verdict is reported through debate_rank / debate_pick instead.
     out = run([0.9], [["c1", "c2", "c3", "c4", "c5"]], ["c3", "c2", "c1"])
     rows = out["results"]
-    assert [r["case_id"] for r in rows[:3]] == ["c3", "c2", "c1"]
+    assert [r["case_id"] for r in rows] == ["c1", "c2", "c3", "c4", "c5"]
     scores = [r["final_score"] for r in rows]
-    assert scores == [0.7, 0.55, 0.52, 0.4, 0.3]      # same scores, re-slotted by debate
+    assert scores == [0.7, 0.55, 0.52, 0.4, 0.3]
+    assert len(set(scores)) == len(scores)            # no artificial ties
+    assert all(r["final_score"] == r["authority_score"] for r in rows)
+    assert [r["debate_rank"] for r in rows] == [3, 2, 1, None, None]
+    assert [r["debate_pick"] for r in rows] == [False, False, True, False, False]
+
+
+def test_tied_scores_only_when_underlying_scores_are_equal() -> None:
+    # An inversion that used to be averaged (0.60 above 0.80) now just sorts.
+    out = run([0.9], [["c3", "c1", "c2", "c4", "c5"]], ["c3", "c1", "c2"])
+    scores = [r["final_score"] for r in out["results"]]
     assert scores == sorted(scores, reverse=True)
-    assert rows[0]["authority_score"] == 0.52          # the case's own authority is untouched
-
-
-def test_apply_debate_to_scores_reslots_only_the_debated_head() -> None:
-    assert _apply_debate_to_scores([0.5, 0.7, 0.6, 0.65, 0.2], 3) == [0.7, 0.6, 0.5, 0.65, 0.2]
-    assert _apply_debate_to_scores([0.5, 0.7], 1) == [0.5, 0.7]
+    assert len(set(scores)) == len(scores)
 
 
 # ── Weighter fields carried through ───────────────────────────────────────────
@@ -206,9 +210,10 @@ def test_best_pass_after_reweight_still_has_debate_entries() -> None:
     out = run([0.5, 0.9],
               [["c1", "c2", "c3", "c4", "c5"], ["c4", "c5", "c1", "c2", "c3"]],
               ["c2", "c1", "c3"])
-    top3 = out["results"][:3]
-    assert [r["case_id"] for r in top3] == ["c2", "c1", "c3"]
-    assert all(r["relevance_argument"] and r["weakness"] for r in top3)
+    rows = out["results"]
+    assert [r["case_id"] for r in rows[:3]] == ["c1", "c2", "c3"]     # by score
+    assert [r["debate_rank"] for r in rows[:3]] == [2, 1, 3]
+    assert all(r["relevance_argument"] and r["weakness"] for r in rows[:3])
     assert out["agent_trace"]["scheduler"]["details"]["best_pass"] == 2
 
 

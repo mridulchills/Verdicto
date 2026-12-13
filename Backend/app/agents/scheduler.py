@@ -69,41 +69,31 @@ _REWEIGHT_OVERRIDES = {
 }
 
 
-def _monotone_non_increasing(scores: list[float]) -> list[float]:
-    """Least-squares non-increasing fit (pool-adjacent-violators).
+def _order_by_score(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order cases by the score that is displayed (authority_score), highest first.
 
-    Safety net for any inversion left after the debate adjustment (e.g. a re-weighted
-    pass that put a debated case above a higher-scored undebated one). Showing 0.62
-    above 0.81 would contradict the order, and a floor or inflating one case would invent
-    evidence, so a run of cases whose scores contradict their order are tied at their
-    mean: nothing exceeds what any case earned. Already-ordered scores are unchanged.
+    final_score is the weighter's own computed score, shown unmodified. Sorting by it
+    makes rank and displayed score agree by construction; Python's sort is stable, so
+    cases with genuinely equal scores keep the weighter's relative order and only those
+    can tie. No score is averaged, floored or invented.
     """
-    blocks: list[list[float]] = []          # [sum, count]
-    for v in scores:
-        blocks.append([float(v), 1])
-        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] < blocks[-1][0] / blocks[-1][1]:
-            tail = blocks.pop()
-            blocks[-1][0] += tail[0]
-            blocks[-1][1] += tail[1]
-    out: list[float] = []
-    for total, count in blocks:
-        out.extend([total / count] * int(count))
-    return out
+    return sorted(cases, key=lambda c: -_clamp01(c.get("authority_score")))
 
 
-def _apply_debate_to_scores(scores: list[float], head_n: int) -> list[float]:
-    """Apply the debate's verdict as a score adjustment.
+def _clamp01(v: Any) -> float:
+    return min(1.0, max(0.0, float(v or 0)))
 
-    The first `head_n` cases are the debated ones, already in the debate's order. They
-    are re-scored by slot: the debate's top pick takes the highest score earned by the
-    debated group, the next pick the next highest, and so on. So a case the debate
-    promoted takes the score of the slot it moved into (and a demoted one the slot it
-    fell to); the group's set of scores is unchanged, nothing is invented, and the
-    scores now decrease with rank. Scores outside the debated group are untouched.
+
+def _debate_fields(case_id: str, final_ranking: list[str]) -> tuple[int | None, bool]:
+    """(debate_rank, debate_pick) for a case: its 1-based place in the debate's verdict.
+
+    None / False when the case was not debated. The debate's verdict is reported as
+    separate fields instead of reordering the list, so it never contradicts the scores.
     """
-    if head_n < 2:
-        return list(scores)
-    return sorted(scores[:head_n], reverse=True) + list(scores[head_n:])
+    if case_id in final_ranking:
+        rank = final_ranking.index(case_id) + 1
+        return rank, rank == 1
+    return None, False
 
 
 def _debated_first(ranked_cases: list[dict[str, Any]],
@@ -112,8 +102,9 @@ def _debated_first(ranked_cases: list[dict[str, Any]],
 
     Re-running the weighter (reweight/rewiden) re-sorts the whole list and would push the
     debated cases out of the shown top-k, leaving results with no debate text. The debate
-    ran once and its verdict still stands, so later passes keep it on top. Debated cases
-    that the new pass no longer retrieved are simply absent — never re-inserted.
+    ran once and its verdict still stands, so later passes keep it in the candidate set.
+    Debated cases that the new pass no longer retrieved are simply absent — never
+    re-inserted. The final display order is then set by score (see _order_by_score).
     """
     if not final_ranking:
         return ranked_cases
@@ -642,29 +633,26 @@ class SchedulerAgent(BaseAgent):
             rrf_min = min(rrf_vals) if rrf_vals else 0.0
             rrf_range = rrf_max - rrf_min if rrf_max != rrf_min else 1.0
 
-            # final_score is the score the ranker itself ordered the list by — the
-            # weighter's authority_score, which already folds in query alignment — so
-            # score and rank can never disagree for a reason other than the debate.
-            # There are no artificial floors. The debate's verdict is then applied as an
-            # explicit score adjustment (see _apply_debate_to_scores), and any residual
-            # inversion is tied rather than hidden (see _monotone_non_increasing).
-            norm_rrfs: list[float] = []
+            # final_score is the weighter's own authority_score (which already folds in
+            # query alignment), shown unmodified. The shown list is the top_k candidates
+            # (debated cases first, so each carries its debate text) re-ordered by that
+            # score, so rank and score can never disagree and ties appear only when two
+            # scores are genuinely equal. The debate's verdict is exposed per result as
+            # debate_rank / debate_pick rather than by reordering.
+            norm_rrfs: dict[str, float] = {}
             for case in ranked:
                 raw_rrf = case.get("rrf_score", 0) or 0
                 # Normalize RRF to [0.5, 1.0] range — top result gets 1.0, last gets 0.5
-                norm_rrfs.append(0.5 + 0.5 * (raw_rrf - rrf_min) / rrf_range)
-            debated_ids = set(best_debate.get("final_ranking") or [])
-            head_n = 0
-            while head_n < len(ranked) and ranked[head_n].get("case_id") in debated_ids:
-                head_n += 1
-            final_scores = _monotone_non_increasing(_apply_debate_to_scores(
-                [min(1.0, max(0.0, c.get("authority_score", 0) or 0)) for c in ranked], head_n))
+                norm_rrfs[case.get("case_id", "")] = 0.5 + 0.5 * (raw_rrf - rrf_min) / rrf_range
+            final_ranking = list(best_debate.get("final_ranking") or [])
+            ranked = _order_by_score(ranked)
             issues_for_match = plan_result.get("extracted_issues", [])
 
             for rank, case in enumerate(ranked, start=1):
-                norm_rrf = norm_rrfs[rank - 1]
+                norm_rrf = norm_rrfs[case.get("case_id", "")]
                 auth = case.get("authority_score", 0) or 0
-                final = final_scores[rank - 1]
+                final = _clamp01(auth)
+                debate_rank, debate_pick = _debate_fields(case.get("case_id", ""), final_ranking)
 
                 # Clean title
                 raw_title = (case.get("title", "") or "").strip()
@@ -708,6 +696,8 @@ class SchedulerAgent(BaseAgent):
                     "relevance_score": round(norm_rrf, 4),
                     "authority_score": round(auth, 4),
                     "final_score": round(final, 4),
+                    "debate_rank": debate_rank,
+                    "debate_pick": debate_pick,
                     "score_components": case.get("score_components"),
                     "matched_issues": matched_issues_for_case(issues_for_match, case),
                     "snippet": snippet,

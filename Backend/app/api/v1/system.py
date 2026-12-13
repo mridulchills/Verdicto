@@ -48,6 +48,8 @@ class RunStats(BaseModel):
     completed: int = 0
     failed: int = 0
     median_ms: int | None = None
+    recent_median_ms: int | None = None
+    recent_count: int = 0
     p90_ms: int | None = None
     converged_rate: float | None = None
     last_run_at: str | None = None
@@ -147,12 +149,22 @@ def trace_converged(trace_json: str | None, threshold: float) -> bool | None:
     return None
 
 
+RECENT_RUNS = 10
+
+
 def summarize_runs(rows: list[tuple[str, int | None, str | None]], threshold: float) -> dict[str, Any]:
-    """rows: (status, processing_time_ms, agent_trace) for every stored run."""
+    """rows: (status, processing_time_ms, agent_trace) for every stored run, oldest first.
+
+    median_ms spans all runs; recent_median_ms covers only the last RECENT_RUNS completed
+    ones so it follows the current pipeline speed instead of lagging behind old runs.
+    """
     completed = [r for r in rows if r[0] == "complete"]
     times = sorted(int(r[1]) for r in completed if r[1])
     flags = [f for f in (trace_converged(r[2], threshold) for r in completed) if f is not None]
+    recent = [int(r[1]) for r in completed if r[1]][-RECENT_RUNS:]
     return {
+        "recent_median_ms": int(statistics.median(recent)) if recent else None,
+        "recent_count": len(recent),
         "total": len(rows),
         "completed": len(completed),
         "failed": sum(1 for r in rows if r[0] == "failed"),
@@ -174,6 +186,7 @@ async def system_stats(db: AsyncSession = Depends(get_db)) -> SystemStatsFullRes
 
     rows = (await db.execute(
         select(QueryRecord.status, QueryRecord.processing_time_ms, QueryRecord.agent_trace)
+        .order_by(QueryRecord.created_at)
     )).fetchall()
     last = (await db.execute(select(func.max(QueryRecord.created_at)))).scalar()
     runs = summarize_runs([tuple(r) for r in rows], settings.confidence_threshold)
