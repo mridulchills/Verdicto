@@ -97,6 +97,7 @@ export function normalizeConfidence(...sources) {
       signals: direct.signals || {},
       trajectory,
       history,
+      controllerMode: typeof sched?.controller_mode === 'string' ? sched.controller_mode : null,
     };
   }
 
@@ -119,6 +120,7 @@ export function normalizeConfidence(...sources) {
       signals,
       trajectory,
       history,
+      controllerMode: typeof sched?.controller_mode === 'string' ? sched.controller_mode : null,
     };
   }
   return null;

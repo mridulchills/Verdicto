@@ -26,9 +26,9 @@ const ConfidencePanel = ({ confidence }) => {
       </div>
     );
   }
-  const { value, threshold, converged, passes, bestPass, signals, trajectory, history } = confidence;
+  const { value, threshold, converged, passes, bestPass, signals, trajectory, history, controllerMode } = confidence;
   const reached = value >= threshold;
-  const rows = buildPasses({ history, trajectory, bestPass });
+  const rows = buildPasses({ history, trajectory, bestPass, controllerMode });
   const stop = stopReason({ converged, threshold, rows });
   const status = converged
     ? 'Converged'

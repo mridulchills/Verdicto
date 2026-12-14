@@ -173,10 +173,10 @@ const PastCases = () => {
                         {describeFilters(recallFilters(cs.query_id)) && <span className="chip filter-chip">{describeFilters(recallFilters(cs.query_id))}</span>}
                       </div>
                     </td>
-                    <td data-label="Top precedent" style={{ ...td, maxWidth: '260px', fontSize: '0.85rem' }}>
+                    <td data-label="Top precedent" style={{ ...td, maxWidth: '260px', minWidth: '13rem', fontSize: '0.85rem' }}>
                       {cs.top_result_title
                         ? <>
-                            <div style={{ color: 'var(--on-surface)' }}>{cs.top_result_title}</div>
+                            <div style={{ color: 'var(--on-surface)', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={cs.top_result_title}>{cs.top_result_title}</div>
                             <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '4px' }}>
                               {isNum(cs.confidence) && <>Confidence <strong style={{ color: 'var(--primary)' }}>{formatConfidence(cs.confidence)}</strong></>}
                               {isNum(cs.confidence) && isNum(cs.result_count) && ' · '}
@@ -187,7 +187,7 @@ const PastCases = () => {
                             {isNum(cs.confidence) ? <>Confidence <strong style={{ color: 'var(--primary)' }}>{formatConfidence(cs.confidence)}</strong></> : '—'}
                           </span>}
                     </td>
-                    <td data-label="Date" style={{ ...td, color: 'var(--on-surface-variant)', fontSize: '0.875rem' }}>{formatDate(cs.created_at)}</td>
+                    <td data-label="Date" style={{ ...td, minWidth: '7.5rem', color: 'var(--on-surface-variant)', fontSize: '0.875rem' }}>{formatDate(cs.created_at)}</td>
                     <td data-label="Status" style={td}>
                       <StatusChip status={cs.status} />
                       {cs.status === 'processing' && <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '4px' }}>Not finished — no results yet</div>}
