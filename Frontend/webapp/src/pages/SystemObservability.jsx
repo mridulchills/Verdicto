@@ -217,15 +217,16 @@ const SystemObservability = () => {
         {activeTab === 'agents' && (
           <div className="rg" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem', width: '100%', alignContent: 'start' }}>
             {[
-              { name: 'Query Planner', desc: 'Uses the local LLM to extract legal issues, domain and reformulated search queries from the question.', color: 'var(--agent-planner)' },
-              { name: 'Retriever', desc: 'Fuses FAISS dense vector search with PostgreSQL full-text ranking using Reciprocal Rank Fusion.', color: 'var(--agent-retriever)' },
-              { name: 'Precedent Weighter', desc: 'Scores each precedent on citation count, bench size, recency, domain match and factual alignment.', color: 'var(--agent-weighting)' },
-              { name: 'Debate Agent', desc: 'An advocate and an opposing agent argue for and against each top precedent; a synthesis step re-ranks them.', color: 'var(--agent-debate)' },
-              { name: 'Evaluator', desc: 'Computes a confidence score from retrieval agreement, issue coverage, ranking decisiveness and debate consensus.', color: 'var(--agent-evaluator)' },
-              { name: 'Scheduler', desc: 'Runs the pipeline and, while confidence is below the threshold, picks a corrective pass (re-widen, replan, re-debate) and keeps the best pass.', color: 'var(--agent-scheduler)' },
+              { name: 'Query Planner', kind: 'LLM', desc: 'The local language model extracts legal issues, domain and reformulated search queries from the question.', color: 'var(--agent-planner)' },
+              { name: 'Retriever', kind: 'Search', desc: 'Not a language model. FAISS vector search and PostgreSQL full-text search, merged by Reciprocal Rank Fusion.', color: 'var(--agent-retriever)' },
+              { name: 'Precedent Weighter', kind: 'Formula', desc: 'Not a language model. A fixed formula over citation count, bench size, recency, domain match and retrieval similarity.', color: 'var(--agent-weighting)' },
+              { name: 'Debate Agent', kind: 'LLM', desc: 'The language model argues for and against each top precedent as an advocate and an opponent; a synthesis step re-ranks them.', color: 'var(--agent-debate)' },
+              { name: 'Evaluator', kind: 'Deterministic', desc: 'Not a language model. Computes confidence from retrieval agreement, issue coverage, ranking decisiveness and debate consensus.', color: 'var(--agent-evaluator)' },
+              { name: 'Controller', kind: 'LLM + rule fallback', desc: 'When confidence is below the target, the language model picks the one agent to re-run and says why. If it fails or times out, a fixed rule decides instead.', color: 'var(--agent-scheduler)' },
+              { name: 'Scheduler', kind: 'Deterministic', desc: 'Not a language model. Runs the pipeline, enforces the time budget, and keeps the best pass.', color: 'var(--agent-scheduler)' },
             ].map((agent, i) => (
               <div key={i} className="insight-card" style={{ backgroundColor: 'var(--surface-container)', borderLeft: `3px solid ${agent.color}` }}>
-                <h4 style={{ fontSize: '1rem', color: agent.color, marginBottom: '0.75rem', fontWeight: 600 }}>{agent.name}</h4>
+                <h4 style={{ fontSize: '1rem', color: agent.color, marginBottom: '0.75rem', fontWeight: 600, display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>{agent.name}<span style={{ fontSize: '0.62rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', padding: '1px 7px', borderRadius: '999px', border: '1px solid currentColor' }}>{agent.kind}</span></h4>
                 <p style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)', lineHeight: 1.6 }}>{agent.desc}</p>
               </div>
             ))}
