@@ -3,6 +3,7 @@ import { useLocation, useParams } from 'react-router-dom';
 import { Network, Loader2, Scale, Gavel, ShieldCheck, ShieldAlert, AlertTriangle, ArrowRightLeft, Equal } from 'lucide-react';
 import { listQueries, getQuery, getQueryStatus, getCaseDetails } from '../lib/apiClient';
 import { questionLabel } from '../lib/questionDisplay';
+import Skeleton from '../components/ui/Skeleton';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -136,12 +137,13 @@ function CaseDebateCard({ index, name, caseId, year, entry, advConf, oppConf, de
   );
 }
 
-function CenteredMessage({ icon, title, children }) {
+function CenteredMessage({ icon, title, children, onRetry }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '55vh', gap: '1rem', textAlign: 'center' }}>
+    <div role={onRetry ? 'alert' : 'status'} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '55vh', gap: '1rem', textAlign: 'center' }}>
       {icon}
       <h3 className="newsreader" style={{ fontSize: '1.5rem' }}>{title}</h3>
       <div className="body-md" style={{ color: 'var(--on-surface-variant)', maxWidth: '460px' }}>{children}</div>
+      {onRetry && <button type="button" className="btn-primary" style={{ margin: 0 }} onClick={onRetry}>Try again</button>}
     </div>
   );
 }
@@ -178,6 +180,7 @@ const DebateVisualization = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [isLive, setIsLive] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
   const [lookedUp, setLookedUp] = useState({});          // case_id -> { title, year } from /cases/{id}
 
   const loadRun = useCallback(async (qid) => {
@@ -242,7 +245,7 @@ const DebateVisualization = () => {
       if (!fromNav && activeId) setIsLive(true);
     })();
     return () => { cancelled = true; };
-  }, [routeId, location.state]);
+  }, [routeId, location.state, reloadTick]);
 
   // ── Load whenever the selection changes ─────────────────────────────────
   useEffect(() => {
@@ -332,9 +335,11 @@ const DebateVisualization = () => {
 
   if (loading && !run) {
     return (
-      <CenteredMessage icon={<Loader2 size={36} className="spin-slow" style={{ color: 'var(--agent-debate)' }} />} title="Loading debate…">
-        Fetching the recorded debate for this run.{keyframes}
-      </CenteredMessage>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        <Skeleton rows={1} height={48} label="Loading debate" />
+        <Skeleton rows={3} height={140} label="Loading arguments" />
+        {keyframes}
+      </div>
     );
   }
 
@@ -351,7 +356,7 @@ const DebateVisualization = () => {
             value={selectedId ?? ''}
             onChange={e => { setIsLive(false); setSelectedId(e.target.value); }}
             id="debate-run" name="debate-run" aria-label="Choose a run"
-            style={{ maxWidth: '420px', padding: '0.5rem 0.75rem', backgroundColor: 'var(--surface-container-lowest)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant-ghost)', borderRadius: '4px' }}
+            style={{ width: 'min(420px, 100%)', padding: '0.5rem 0.75rem', backgroundColor: 'var(--surface-container-lowest)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant-ghost)', borderRadius: '4px' }}
           >
             {!runs.some(q => q.query_id === selectedId) && selectedId && <option value={selectedId}>Current run</option>}
             {runs.map(q => (
@@ -388,7 +393,7 @@ const DebateVisualization = () => {
 
   if (error) {
     return shell(
-      <CenteredMessage icon={<AlertTriangle size={44} style={{ color: 'var(--error)' }} />} title="Could not load this run">
+      <CenteredMessage icon={<AlertTriangle size={44} style={{ color: 'var(--error)' }} />} title="Could not load this run" onRetry={() => { setError(null); setLoading(true); if (selectedId) loadRun(selectedId); else setReloadTick((n) => n + 1); }}>
         {error}
       </CenteredMessage>
     );

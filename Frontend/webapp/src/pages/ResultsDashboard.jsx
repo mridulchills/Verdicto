@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { FileSearch, BarChart, Network, Gavel, Cpu, Loader2 } from 'lucide-react';
+import { FileSearch, BarChart, Network, Gavel, Cpu, Loader2, ClipboardCopy } from 'lucide-react';
 import { getQuery, getQueryStatus, listQueries } from '../lib/apiClient';
 import ResultBanner from '../components/results/ResultBanner';
 import ConfidencePanel from '../components/results/ConfidencePanel';
@@ -15,6 +15,10 @@ import { buildTitleMap, debateEnabled, debatedIds, formatSeconds, isNum, normali
 import '../components/results/results.css';
 import QuestionHeader from '../components/QuestionHeader';
 import ExportButton from '../components/ExportButton';
+import Skeleton from '../components/ui/Skeleton';
+import { useToast } from '../components/ui/Toast';
+import { caseListText, citationLine, copyText } from '../lib/clipboard';
+import { describeFilters, recallFilters } from '../lib/filters';
 
 const PREFETCH_CITATIONS = 10;
 
@@ -23,7 +27,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const isMissingRun = (error) => error?.code === 'QUERY_NOT_FOUND' || /not found/i.test(error?.message || '');
 
 /** One loaded run. Remounted (key = query id) when the id changes, so state never leaks between runs. */
-const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
+const ResultsView = ({ id, live, queryTextHint, seedResult, filtersHint }) => {
+  const { notify } = useToast();
+  const [reloadTick, setReloadTick] = useState(0);
   const [data, setData] = useState(() => (UUID_RE.test(id) ? { status: 'loading' } : { status: 'error', error: { code: 'QUERY_NOT_FOUND' } }));
   const [tab, setTab] = useState('summary');
   const [modalStack, setModalStack] = useState([]);
@@ -44,7 +50,8 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
       })
       .catch((error) => { if (alive) setData({ status: 'error', error }); });
     return () => { alive = false; };
-  }, [id, seedResult]);
+  }, [id, seedResult, reloadTick]);
+  const retry = () => { setData({ status: 'loading' }); setReloadTick((n) => n + 1); };
 
   const result = data.result;
   const results = useMemo(() => (Array.isArray(result?.results) ? result.results : []), [result]);
@@ -74,7 +81,7 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
   const closeCase = useCallback(() => setModalStack([]), []);
 
   if (data.status === 'loading') {
-    return <StateCard kind="loading" title="Loading result…" message="Fetching the ranked precedents and the pipeline trace." />;
+    return <div className="results-page" aria-busy="true"><Skeleton rows={2} height={64} label="Loading result" /><Skeleton rows={4} height={110} label="Loading precedents" /></div>;
   }
   if (data.status === 'error') {
     return (
@@ -84,6 +91,7 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
         message={isMissingRun(data.error)
           ? 'No recorded run has this ID. It may have been mistyped, or the link belongs to another installation.'
           : `The run could not be read. The API said: “${data.error?.message || 'unknown error'}”.`}
+        onRetry={isMissingRun(data.error) ? undefined : retry}
         actions={[{ to: '/past-cases', label: 'Open Past Cases' }, { to: '/', label: 'New Case', primary: true }]}
       />
     );
@@ -111,6 +119,19 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
   const pick = results.findIndex((r) => r.debate_pick === true);
   const preferred = pick >= 0 ? { isTop: pick === 0, title: results[pick].title } : null;
   const hasGraph = citeState.status !== 'unavailable';
+  const apiFilters = filtersHint || recallFilters(id);
+  const filtersText = describeFilters(apiFilters);
+  const outsideYears = apiFilters && (apiFilters.year_from || apiFilters.year_to)
+    ? results.filter((r) => isNum(r.year) && ((apiFilters.year_from && r.year < apiFilters.year_from) || (apiFilters.year_to && r.year > apiFilters.year_to))).length
+    : 0;
+  const copyList = async () => {
+    const ok = await copyText(caseListText(results, { question: queryText, filters: filtersText }));
+    notify(ok ? `Copied ${results.length} cases to the clipboard` : 'Could not copy. Select the text manually instead.', ok ? 'ok' : 'error');
+  };
+  const copyCitation = async (r) => {
+    const ok = await copyText(citationLine(r));
+    notify(ok ? 'Citation copied' : 'Could not copy the citation', ok ? 'ok' : 'error');
+  };
 
   const citeInfoFor = (r) => {
     const c = citeState.byId[r.case_id];
@@ -132,6 +153,7 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <span className="chip">{results.length} precedents</span>
             {planner?.legal_domain && <span className="chip" style={{ textTransform: 'capitalize' }}>{planner.legal_domain}</span>}
+            {filtersText && <span className="chip filter-chip" title="Search filters chosen for this run">Filters · {filtersText}</span>}
             {debateOn === false && <span className="chip" title="The for-and-against debate stage was skipped for this run">Fast run · no debate</span>}
           </div>
         </div>
@@ -140,6 +162,11 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
             <Link to={`/debate/${id}`} className="icon-btn" style={{ textDecoration: 'none' }}>
               <Gavel size={16} /> View debate
             </Link>
+          )}
+          {results.length > 0 && (
+            <button type="button" className="icon-btn" onClick={copyList} title="Copy the ranked cases (title, year, citation, reasoning) as plain text">
+              <ClipboardCopy size={16} /> Copy case list
+            </button>
           )}
           <ExportButton result={result} queryText={queryText} />
         </div>
@@ -160,6 +187,11 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
               <FileSearch size={20} style={{ color: 'var(--primary)' }} /> Ranked{' '}
               <LegalTerm term="Precedents" definition="A previous court decision used to decide a new case. Guides future rulings." />
             </h3>
+            {outsideYears > 0 && (
+              <p className="body-md" role="note" style={{ margin: 0, padding: '0.6rem 0.8rem', borderLeft: '3px solid var(--secondary)', background: 'var(--surface-container)', borderRadius: '4px' }}>
+                {outsideYears} of {results.length} results fall outside the year filter ({filtersText}). The engine applies the year filter to its keyword search only, so semantic matches from other years can still appear.
+              </p>
+            )}
             {preferred && !preferred.isTop && (
               <p className="body-md" style={{ margin: 0, color: 'var(--on-surface-variant)' }}>
                 The debate preferred <strong style={{ color: 'var(--on-surface)' }}>{preferred.title || 'another case'}</strong>; the list stays ordered by score.
@@ -176,6 +208,7 @@ const ResultsView = ({ id, live, queryTextHint, seedResult }) => {
                 debatePick={r.debate_pick === true}
                 citeInfo={citeInfoFor(r)}
                 onOpen={openCase}
+                onCopyCitation={copyCitation}
               />
             ))}
           </div>
@@ -276,6 +309,7 @@ const ResultsDashboard = () => {
   const stateResult = location.state?.queryResult || null;
   const directId = queryId || stateResult?.query_id || location.state?.queryId || null;
   const [latest, setLatest] = useState(null); // { key, id } once the latest run is resolved for this location
+  const [retryTick, setRetryTick] = useState(0);
 
   // /results with nothing to open: find the latest completed run.
   useEffect(() => {
@@ -290,7 +324,7 @@ const ResultsDashboard = () => {
       })
       .catch((error) => { if (alive) setLatest({ key: location.key, id: null, error }); });
     return () => { alive = false; };
-  }, [directId, location.key, navigate]);
+  }, [directId, location.key, navigate, retryTick]);
 
   // Legacy navigation (/results + state): give the run a shareable URL, keep the state.
   useEffect(() => {
@@ -300,13 +334,14 @@ const ResultsDashboard = () => {
   if (!directId) {
     const resolved = latest && latest.key === location.key ? latest : null;
     if (!resolved || resolved.id) {
-      return <StateCard kind="loading" title="Loading the latest result…" />;
+      return <Skeleton rows={4} height={96} label="Loading the latest result" />;
     }
     return (
       <StateCard
         kind={resolved.error ? 'error' : 'empty'}
         title={resolved.error ? 'Could not reach the Verdicto API' : 'No analyses yet'}
         message={resolved.error ? resolved.error.message : 'Run a legal question through the six agents and its ranked precedents will appear here.'}
+        onRetry={resolved.error ? () => setLatest(null) || setRetryTick((n) => n + 1) : undefined}
         actions={[{ to: '/', label: 'Start a New Case', primary: true }, { to: '/past-cases', label: 'Open Past Cases' }]}
       />
     );
@@ -320,6 +355,7 @@ const ResultsDashboard = () => {
       live={live}
       queryTextHint={location.state?.queryText || ''}
       seedResult={live ? stateResult : null}
+      filtersHint={location.state?.filters && Object.keys(location.state.filters).length ? location.state.filters : null}
     />
   );
 };

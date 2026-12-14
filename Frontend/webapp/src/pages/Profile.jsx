@@ -4,9 +4,10 @@ import { HardDrive, Activity, Briefcase, Cpu, Clock, Info } from 'lucide-react';
 import { getSystemStats, listQueries } from '../lib/apiClient';
 import { questionLabel } from '../lib/questionDisplay';
 import { formatSeconds, formatWhen } from '../components/results/format';
+import StateCard from '../components/results/StateCard';
 
 const Stat = ({ icon, label, value, color }) => (
-  <div className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container-low)', padding: '1.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
+  <div className="insight-card" style={{ flex: '1 1 220px', minWidth: 0, backgroundColor: 'var(--surface-container-low)', padding: '1.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
     <div style={{ padding: '0.75rem', backgroundColor: 'var(--primary-container)', borderRadius: '8px' }}>{icon}</div>
     <div>
       <div style={{ fontSize: '2rem', fontFamily: 'monospace', fontWeight: 700, color: color || 'var(--on-surface)' }}>{value}</div>
@@ -20,10 +21,13 @@ const Profile = () => {
   const [recent, setRecent] = useState(null);
   const [error, setError] = useState(false);
 
+  const [tick, setTick] = useState(0);
   useEffect(() => {
-    getSystemStats().then(setStats).catch(() => setError(true));
-    listQueries({ limit: 5 }).then((d) => setRecent(d?.queries || [])).catch(() => {});
-  }, []);
+    let alive = true;
+    getSystemStats().then((v) => { if (alive) { setStats(v); setError(false); } }).catch(() => { if (alive) setError(true); });
+    listQueries({ limit: 5 }).then((d) => { if (alive) setRecent(d?.queries || []); }).catch(() => { if (alive) setRecent([]); });
+    return () => { alive = false; };
+  }, [tick]);
 
   const runs = stats?.runs;
   const n = (v) => (typeof v === 'number' ? v.toLocaleString() : '—');
@@ -47,19 +51,17 @@ const Profile = () => {
       </div>
 
       {error && (
-        <div style={{ padding: '1rem', border: '1px solid var(--error)', borderRadius: '4px', color: 'var(--error)', fontSize: '0.875rem' }}>
-          Cannot reach the backend, so usage numbers are unavailable.
-        </div>
+        <StateCard kind="error" title="Usage numbers are unavailable" message="The Verdicto API did not answer, so the counts below are blank." onRetry={() => { setError(false); setTick((n) => n + 1); }} />
       )}
 
-      <div style={{ display: 'flex', gap: '1rem' }}>
+      <div className="stack-phone" style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
         <Stat icon={<Activity size={24} style={{ color: 'var(--primary)' }} />} label="RUNS RECORDED" value={n(runs?.total ?? stats?.total_queries)} color="var(--secondary)" />
         <Stat icon={<Briefcase size={24} style={{ color: 'var(--tertiary)' }} />} label="CASES IN CORPUS" value={n(stats?.total_cases)} />
         <Stat icon={<Clock size={24} style={{ color: 'var(--primary)' }} />} label="LAST RUN" value={formatWhen(lastRun)?.split(',')[0] || '—'} />
       </div>
 
-      <div style={{ display: 'flex', gap: '1.5rem' }}>
-        <div className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container)' }}>
+      <div className="stack-phone" style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap' }}>
+        <div className="insight-card" style={{ flex: '1 1 300px', minWidth: 0, backgroundColor: 'var(--surface-container)' }}>
           <h4 style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em', marginBottom: '1rem' }}>RECENT RUNS</h4>
           {recent === null ? (
             <span style={{ fontSize: '0.875rem', color: 'var(--on-surface-variant)' }}>Loading…</span>
@@ -84,7 +86,7 @@ const Profile = () => {
           )}
         </div>
 
-        <div className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container)' }}>
+        <div className="insight-card" style={{ flex: '1 1 300px', minWidth: 0, backgroundColor: 'var(--surface-container)' }}>
           <h4 style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em', marginBottom: '1rem' }}>THIS INSTALLATION</h4>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div>

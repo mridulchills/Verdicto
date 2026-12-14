@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Outlet, useNavigate } from 'react-router-dom';
+import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import { Map, Cpu, FileText, Activity, MessageSquare, FolderArchive, Clock } from 'lucide-react';
@@ -55,7 +55,7 @@ const PaletteBody = ({ onClose }) => {
         <div style={{ paddingBottom: '1rem', maxHeight: '340px', overflowY: 'auto' }}>
           {navItems.length > 0 && <div className="cmd-k-category">Go to</div>}
           {navItems.map(({ label, to, icon, color }) => (
-            <div key={to} className="cmd-k-item" onClick={() => { navigate(to); onClose(); }}>
+            <div key={to} className="cmd-k-item" role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') { navigate(to); onClose(); } }} onClick={() => { navigate(to); onClose(); }}>
               {React.createElement(icon, { size: 16, style: { color } })} {label}
             </div>
           ))}
@@ -68,7 +68,7 @@ const PaletteBody = ({ onClose }) => {
             </div>
           )}
           {recentItems.map(q => (
-            <div key={q.query_id} className="cmd-k-item" title={questionLabel(q.query_text)}
+            <div key={q.query_id} className="cmd-k-item" role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') { navigate(`/results/${q.query_id}`); onClose(); } }} title={questionLabel(q.query_text)}
               onClick={() => { navigate(`/results/${q.query_id}`); onClose(); }}>
               <Clock size={16} style={{ color: 'var(--agent-weighting)', flexShrink: 0 }}/> {truncate(questionLabel(q.query_text))}
             </div>
@@ -81,6 +81,11 @@ const PaletteBody = ({ onClose }) => {
 
 const Layout = () => {
   const [cmdKAux, setCmdKAux] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const { pathname } = useLocation();
+  const [seenPath, setSeenPath] = useState(pathname);
+  // Phone drawer closes after every navigation (adjusted during render, not in an effect).
+  if (seenPath !== pathname) { setSeenPath(pathname); setNavOpen(false); }
 
   useEffect(() => {
     const down = (e) => {
@@ -88,7 +93,7 @@ const Layout = () => {
         e.preventDefault();
         setCmdKAux((open) => !open);
       }
-      if (e.key === 'Escape') setCmdKAux(false);
+      if (e.key === 'Escape') { setCmdKAux(false); setNavOpen(false); }
     };
 
     document.addEventListener('keydown', down);
@@ -97,10 +102,12 @@ const Layout = () => {
 
   return (
     <div className="app-layout" style={{ display: 'flex', minHeight: '100vh', backgroundColor: 'var(--background)' }}>
-      <Sidebar />
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100vh' }}>
-        <Topbar onSearch={() => setCmdKAux(true)} />
-        <main style={{ flex: 1, overflowY: 'auto', padding: '2rem 3rem' }}>
+      <a href="#main-content" className="skip-link">Skip to content</a>
+      <Sidebar open={navOpen} />
+      <div className={`nav-backdrop ${navOpen ? 'open' : ''}`} onClick={() => setNavOpen(false)} aria-hidden="true" />
+      <div className="app-col" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', height: '100vh' }}>
+        <Topbar onSearch={() => setCmdKAux(true)} onMenu={() => setNavOpen((o) => !o)} menuOpen={navOpen} />
+        <main id="main-content" tabIndex={-1} className="app-main" style={{ outline: 'none', flex: 1, overflowY: 'auto', padding: '2rem 3rem' }}>
           <Outlet />
         </main>
       </div>

@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Search } from 'lucide-react';
+import { Search, Menu, X } from 'lucide-react';
 import { getSystemStats } from '../lib/apiClient';
 
-const Topbar = ({ onSearch }) => {
+const Topbar = ({ onSearch, onMenu, menuOpen }) => {
   const [stats, setStats] = useState(null);
   const [offline, setOffline] = useState(false);
 
@@ -17,12 +17,15 @@ const Topbar = ({ onSearch }) => {
   }, []);
 
   return (
-    <header style={{ height: '72px', borderBottom: '1px solid var(--outline-variant-ghost)', padding: '0 2rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: 'var(--surface)', flexShrink: 0 }}>
+    <header className="app-topbar" style={{ height: '72px', borderBottom: '1px solid var(--outline-variant-ghost)', padding: '0 2rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: 'var(--surface)', flexShrink: 0 }}>
       {/* Search and Context info */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '3rem' }}>
-        
+      <div className="topbar-inner" style={{ display: 'flex', alignItems: 'center', gap: '3rem' }}>
+        <button type="button" className="icon-btn nav-toggle" onClick={onMenu} aria-label={menuOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={!!menuOpen}>
+          {menuOpen ? <X size={18} /> : <Menu size={18} />}
+        </button>
+
         {/* Global Search */}
-        <div style={{ position: 'relative', width: '300px' }}>
+        <div className="topbar-search" style={{ position: 'relative', width: '300px' }}>
           <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--on-surface-variant)' }} />
           <input 
             className="docket-input" 
@@ -44,14 +47,14 @@ const Topbar = ({ onSearch }) => {
           />
         </div>
 
-        <div style={{ width: '1px', height: '32px', backgroundColor: 'var(--outline-variant-ghost)' }}></div>
+        <div className="topbar-extra" style={{ width: '1px', height: '32px', backgroundColor: 'var(--outline-variant-ghost)' }}></div>
 
-        <div>
+        <div className="topbar-extra">
           <span style={{ color: 'var(--on-surface-variant)', fontSize: '0.75rem', fontWeight: 600 }}>VERDICTO ENGINE</span>
           <div className="newsreader" style={{ fontSize: '1.25rem', marginTop: '2px', color: 'var(--on-surface)' }}>Multi-Agent Legal Research</div>
         </div>
         
-        <div style={{ display: 'flex', gap: '1rem' }}>
+        <div className="topbar-extra" style={{ display: 'flex', gap: '1rem' }}>
           <div className="chip status-chip running" style={offline ? { color: 'var(--error)' } : undefined}>
             <span className="dot"></span> {offline ? 'OFFLINE' : (stats ? 'ONLINE' : 'CONNECTING')}
           </div>

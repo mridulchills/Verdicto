@@ -1,8 +1,11 @@
-import React, { useState, useRef } from 'react';
-import { Upload, FileText, CheckCircle2, Zap, Play, Trash2, File as FileIcon, Lightbulb, Gauge } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Upload, FileText, CheckCircle2, Zap, Play, Trash2, File as FileIcon, Lightbulb, Gauge, SlidersHorizontal, ChevronDown, ChevronUp } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { extractFileText } from '../lib/apiClient';
 import { RUN_ESTIMATE } from '../components/results/format';
+import { DOMAINS, NO_FILTERS, YEAR_MAX, YEAR_MIN, describeFilters, isFiltered, toApiFilters } from '../lib/filters';
+
+const YEARS = Array.from({ length: YEAR_MAX - YEAR_MIN + 1 }, (_, i) => YEAR_MIN + i);
 
 const MIN_CHARS = 15;
 const MAX_CHARS = 5000; // the API rejects longer queries
@@ -27,6 +30,8 @@ const NewCasePage = () => {
   const [files, setFiles] = useState([]);
   const [queryText, setQueryText] = useState('');
   const [submitError, setSubmitError] = useState(null);
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   
   const fileInputRef = useRef(null);
 
@@ -71,8 +76,27 @@ const NewCasePage = () => {
     localStorage.removeItem('verdicto_active_query_text');
     localStorage.removeItem('verdicto_active_debate');
     const selected = MODES.find(m => m.key === mode) || MODES[0];
-    navigate('/progress', { state: { queryText: queryText.trim(), options: { enable_debate: selected.enableDebate } } });
+    navigate('/progress', { state: { queryText: queryText.trim(), options: { enable_debate: selected.enableDebate }, filters: toApiFilters(filters) } });
   };
+
+  // Cmd/Ctrl+Enter submits from anywhere on this page; Esc closes the upload dialog.
+  const submitRef = useRef(startAnalysis);
+  useEffect(() => { submitRef.current = startAnalysis; });
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitRef.current(); }
+      if (e.key === 'Escape') setModalOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  const setYear = (which, value) => setFilters((f) => {
+    const n = { ...f, [which]: Number(value) };
+    if (n.yearFrom > n.yearTo) { if (which === 'yearFrom') n.yearTo = n.yearFrom; else n.yearFrom = n.yearTo; }
+    return n;
+  });
+  const activeFilters = describeFilters(toApiFilters(filters));
 
   const handleDrop = (e) => {
     e.preventDefault();
@@ -90,14 +114,14 @@ const NewCasePage = () => {
   };
 
   return (
-    <div style={{ display: 'flex', gap: '2rem', height: '100%' }}>
+    <div className="nc-wrap" style={{ display: 'flex', gap: '2rem', height: '100%' }}>
       {/* Upload Modal Overlay */}
       {modalOpen && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(11, 19, 38, 0.8)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-          <div className="insight-card" style={{ width: '600px', backgroundColor: 'var(--surface-container-high)', border: '1px solid var(--outline-variant-ghost)', padding: '2rem' }}>
+        <div role="dialog" aria-modal="true" aria-label="Upload case files" onClick={(e) => { if (e.target === e.currentTarget) setModalOpen(false); }} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(11, 19, 38, 0.8)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+          <div className="insight-card" style={{ width: 'min(600px, 92vw)', maxHeight: '90vh', overflowY: 'auto', backgroundColor: 'var(--surface-container-high)', border: '1px solid var(--outline-variant-ghost)', padding: '2rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
                <h3 className="newsreader" style={{ fontSize: '1.5rem' }}>Upload Case Files</h3>
-               <button className="icon-btn" style={{ border: 'none' }} onClick={() => setModalOpen(false)}>&times;</button>
+               <button className="icon-btn" style={{ border: 'none' }} aria-label="Close upload dialog" onClick={() => setModalOpen(false)}>&times;</button>
             </div>
             
             <input 
@@ -114,6 +138,8 @@ const NewCasePage = () => {
                onDragLeave={() => setUploadStatus(files.length > 0 ? 'complete' : 'idle')}
                onDrop={handleDrop}
                style={{ border: `2px dashed ${uploadStatus === 'dragging' ? 'var(--primary)' : 'var(--outline-variant-ghost)'}`, borderRadius: '8px', padding: '3rem 2rem', textAlign: 'center', backgroundColor: uploadStatus === 'dragging' ? 'rgba(190, 198, 224, 0.05)' : 'var(--surface-container-lowest)', transition: 'all 0.2s', cursor: 'pointer' }}
+               role="button" tabIndex={0} aria-label="Choose files to upload"
+               onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); fileInputRef.current?.click(); } }}
                onClick={() => uploadStatus !== 'scanning' && fileInputRef.current?.click()}
             >
               {(uploadStatus === 'idle' || uploadStatus === 'dragging') && files.length === 0 ? (
@@ -141,7 +167,7 @@ const NewCasePage = () => {
                              <span style={{ fontSize: '0.875rem', color: 'var(--on-surface)' }}>{f.name}</span>
                              <span style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)' }}>({f.size})</span>
                            </div>
-                           <Trash2 size={16} style={{ color: 'var(--error)', cursor: 'pointer' }} onClick={(e) => removeFile(i, e)} />
+                           <button type="button" className="icon-btn" style={{ border: 'none', padding: '0.25rem', color: 'var(--error)' }} aria-label={`Remove ${f.name}`} onClick={(e) => removeFile(i, e)}><Trash2 size={16} /></button>
                         </div>
                       ))}
                    </div>
@@ -155,7 +181,7 @@ const NewCasePage = () => {
       )}
 
       {/* Left Panel — Editor */}
-      <div style={{ flex: '0 0 65%', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+      <div className="nc-left" style={{ flex: '0 0 65%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
         <h2 className="newsreader" style={{ fontSize: '2.5rem', display: 'flex', alignItems: 'center', gap: '12px', color: 'var(--on-surface)' }}>
           <FileText size={28} style={{ color: 'var(--primary)' }}/> Initialize Analysis
         </h2>
@@ -175,6 +201,35 @@ const NewCasePage = () => {
             style={{ flex: 1, border: 'none', backgroundColor: 'transparent', resize: 'none', padding: '1.5rem', fontSize: '0.875rem', lineHeight: '1.8' }}
             onChange={(e) => { setQueryText(e.target.value); setSubmitError(null); }}
           />
+          <div style={{ padding: '0.5rem 1.5rem 0', borderTop: '1px solid var(--surface-container-high)' }}>
+            <button type="button" className="filters-toggle" aria-expanded={filtersOpen} aria-controls="search-filters" onClick={() => setFiltersOpen((o) => !o)}>
+              <SlidersHorizontal size={14} /> FILTERS
+              {isFiltered(filters) && <span className="chip filter-chip">{activeFilters}</span>}
+              {filtersOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+          </div>
+          {filtersOpen && (
+            <div className="filters-panel" id="search-filters" style={{ borderTop: 'none' }}>
+              <label>FROM YEAR
+                <select id="filter-year-from" name="filter-year-from" value={filters.yearFrom} onChange={(e) => setYear('yearFrom', e.target.value)}>
+                  {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+                </select>
+              </label>
+              <label>TO YEAR
+                <select id="filter-year-to" name="filter-year-to" value={filters.yearTo} onChange={(e) => setYear('yearTo', e.target.value)}>
+                  {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+                </select>
+              </label>
+              <label>LEGAL DOMAIN
+                <select id="filter-domain" name="filter-domain" value={filters.domain} onChange={(e) => setFilters((f) => ({ ...f, domain: e.target.value }))}>
+                  <option value="">Any domain</option>
+                  {DOMAINS.map((d) => <option key={d} value={d}>{d[0].toUpperCase() + d.slice(1)}</option>)}
+                </select>
+              </label>
+              {isFiltered(filters) && <button type="button" className="link-btn" style={{ fontSize: '0.8rem', paddingBottom: '0.5rem' }} onClick={() => setFilters(NO_FILTERS)}>Reset filters</button>}
+              <p className="filters-note">The corpus covers {YEAR_MIN}–{YEAR_MAX}. Filters are sent with the question and shown on the Progress and Results pages.</p>
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', padding: '0.6rem 1.5rem', borderTop: '1px solid var(--surface-container-high)', fontSize: '0.75rem' }}>
             <span role={validationError || submitError ? 'alert' : undefined} style={{ color: (validationError || submitError) ? 'var(--error)' : 'var(--on-surface-variant)' }}>
               {submitError || validationError || `Ask a specific legal question, or paste case facts. ${MIN_CHARS}–${MAX_CHARS.toLocaleString()} characters.`}
@@ -187,7 +242,7 @@ const NewCasePage = () => {
       </div>
 
       {/* Right Panel — how to run it */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      <div className="nc-right" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         <div className="insight-card" style={{ flex: 1, padding: '0', overflow: 'hidden', display: 'flex', flexDirection: 'column', border: '1px solid var(--surface-container-highest)' }}>
           <div style={{ padding: '1.5rem', borderBottom: '1px solid var(--surface-container)', backgroundColor: 'var(--primary-container)', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Gauge size={18} style={{ color: 'var(--primary)' }}/>
@@ -238,6 +293,7 @@ const NewCasePage = () => {
         >
           Begin {mode === 'fast' ? 'Fast' : 'Multi-Agent'} Analysis <Play fill="currentColor" size={16}/>
         </button>
+        <p style={{ margin: 0, textAlign: 'center', fontSize: '0.72rem', color: 'var(--on-surface-variant)' }}>Shortcut: <kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd></p>
       </div>
       <style>{`
         @keyframes spin { 100% { transform: rotate(360deg); } }

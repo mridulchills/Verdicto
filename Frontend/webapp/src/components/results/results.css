@@ -48,7 +48,7 @@
 .cite-row:hover { color: var(--tertiary); }
 .cite-row .yr { color: var(--on-surface-variant); margin-left: 6px; font-size: 0.75rem; }
 
-.legal-term-tooltip:hover .tooltip-text { visibility: visible !important; opacity: 1 !important; }
+.legal-term-tooltip:hover .tooltip-text, .legal-term-tooltip:focus .tooltip-text, .legal-term-tooltip:focus-within .tooltip-text { visibility: visible !important; opacity: 1 !important; }
 @keyframes results-spin { to { transform: rotate(360deg); } }
 .results-spinner { animation: results-spin 1s linear infinite; }
 

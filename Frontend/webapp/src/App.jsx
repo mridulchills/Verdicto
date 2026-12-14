@@ -10,9 +10,12 @@ import PastCases from './pages/PastCases';
 import Profile from './pages/Profile';
 import ExperimentMode from './pages/ExperimentMode';
 import './index.css';
+import './ui.css';
+import { ToastProvider } from './components/ui/Toast';
 function App() {
   return (
     <BrowserRouter>
+      <ToastProvider>
       <Routes>
         <Route path="/" element={<Layout />}>
           <Route index element={<NewCasePage />} />
@@ -28,6 +31,7 @@ function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
+      </ToastProvider>
     </BrowserRouter>
   );
 }
