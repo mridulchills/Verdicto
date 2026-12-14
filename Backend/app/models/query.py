@@ -29,6 +29,9 @@ class QueryOptions(BaseModel):
     top_k: int = Field(default=10, ge=1, le=50)
     enable_debate: bool = True
     explanation_detail: str = Field(default="full", pattern="^(full|brief|none)$")
+    # Who picks the next refinement step: the LLM controller or the fixed headroom rule.
+    # None = "llm" when debate is enabled (Full), "rule" otherwise (Fast stays ~3 s).
+    controller: str | None = Field(default=None, pattern="^(llm|rule)$")
 
 
 class QueryRequest(BaseModel):

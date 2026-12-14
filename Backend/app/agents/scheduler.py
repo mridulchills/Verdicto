@@ -20,7 +20,8 @@ from app.agents.base_agent import BaseAgent
 from app.agents.query_planner import QueryPlannerAgent
 from app.agents.retriever import RetrieverAgent
 from app.agents.precedent_weighter import PrecedentWeighterAgent
-from app.agents.debate import DebateAgent
+from app.agents import controller as controller_mod
+from app.agents.debate import DebateAgent, _short_title
 from app.core.text_clean import clean_segment
 from app.agents.evaluator import SIGNAL_WEIGHTS, EvaluatorAgent, matched_issues_for_case
 from app.core.config import get_settings
@@ -238,6 +239,93 @@ def _diagnose(eval_result: dict[str, Any], tried: set[str],
     return None, "no remedy left with measurable headroom"
 
 
+# ── LLM controller support ───────────────────────────────────────────────────
+_CONTROLLER_MODES = ("llm", "rule")
+
+
+def resolve_controller_mode(options: Mapping[str, Any], enable_debate: bool) -> str:
+    """options.controller if valid, else "llm" in Full mode (debate on) and "rule" in Fast."""
+    mode = options.get("controller")
+    if mode in _CONTROLLER_MODES:
+        return mode
+    return "llm" if enable_debate else "rule"
+
+
+def _signal_value(eval_result: dict[str, Any], signal: str) -> float | None:
+    v = (eval_result.get("signals", {}) or {}).get(signal)
+    return None if v is None else float(v)
+
+
+def controller_candidates(eval_result: dict[str, Any], tried: set[str], debate_enabled: bool,
+                          costs_ms: Mapping[str, float], elapsed_s: float, call_cost_s: float,
+                          budget_s: float, ceiling_s: float,
+                          ) -> tuple[dict[str, float], list[dict[str, str]]]:
+    """The remedies the controller may pick: ({action: cost_s}, skipped).
+
+    Same eligibility as the rule (untried; redebate only with debate on; the signal was
+    measured and has headroom) plus the clock: the run must still end inside the limit AFTER
+    the controller call itself (`call_cost_s`) and the remedy. Limits mirror _affordability —
+    redebate must fit `budget_s`, everything else the higher `ceiling_s`.
+    """
+    limits = {"redebate": budget_s}
+    allowed: dict[str, float] = {}
+    skipped: list[dict[str, str]] = []
+    for signal, owner in _SIGNAL_OWNER.items():
+        value = _signal_value(eval_result, signal)
+        if value is None or owner in tried:
+            continue
+        if owner == "redebate" and not debate_enabled:
+            continue
+        if SIGNAL_WEIGHTS[signal] * (1.0 - value) <= 0.0:
+            continue
+        cost_s = float(costs_ms.get(owner, 0) or 0) / 1000.0
+        limit = limits.get(owner, max(ceiling_s, budget_s))
+        if elapsed_s + call_cost_s + cost_s > limit:
+            skipped.append({"action": owner,
+                            "reason": (f"would exceed time budget ({elapsed_s:.0f} s elapsed + "
+                                       f"~{call_cost_s:.0f} s controller + ~{cost_s:.0f} s > "
+                                       f"{limit:.0f} s)")})
+            continue
+        allowed[owner] = cost_s
+    return allowed, skipped
+
+
+def controller_prompt_inputs(eval_result: dict[str, Any], plan_result: dict[str, Any],
+                             ranked_cases: list[dict[str, Any]], allowed: Mapping[str, float],
+                             ) -> dict[str, Any]:
+    """Planner issues, top-5 case matches (short titles) and the signal table for the prompt."""
+    issues = list(plan_result.get("extracted_issues", []) or [])[:3]
+    cases = [{"title": _short_title(c.get("title")),
+              "matched": [i for i, issue in enumerate(issues, 1)
+                          if issue in matched_issues_for_case(issues, c)]}
+             for c in ranked_cases[:5]]
+    signals = []
+    for signal, weight in SIGNAL_WEIGHTS.items():
+        value = _signal_value(eval_result, signal)
+        signals.append({"name": signal, "value": value, "weight": weight,
+                        "headroom": None if value is None else weight * (1.0 - value)})
+    return {"issues": issues, "cases": cases, "signals": signals,
+            "remedies": [{"action": a, "cost_s": c} for a, c in allowed.items()]}
+
+
+def replan_query(query: str, issues: list[str], ranked_cases: list[dict[str, Any]]) -> str:
+    """The text the planner is re-run on: feedback from what the last pass actually found.
+
+    Only the issues that NO top case grounded are sent (the ones the search really failed
+    on), with a one-line description of what the top results are about, so the rewrite is
+    aimed. If every issue was grounded somewhere the full list is used, as before.
+    """
+    issues = [i for i in (issues or [])[:3] if i]
+    top = ranked_cases[:10]
+    unmatched = [i for i in issues
+                 if not any(i in matched_issues_for_case(issues, c) for c in top)] or issues
+    titles = [_short_title(c.get("title")) for c in ranked_cases[:3]]
+    about = f" The top results were about: {'; '.join(titles)}." if titles else ""
+    return (f"{query}\n\n[Refine: an earlier search returned cases that did not address "
+            f"these issues: {'; '.join(unmatched)}.{about} Rewrite the issues and produce "
+            f"alternative search phrasings that would reach the unaddressed points.]")
+
+
 class SchedulerAgent(BaseAgent):
     name: str = "scheduler"
 
@@ -251,6 +339,7 @@ class SchedulerAgent(BaseAgent):
         options = input_data.get("options", {})
         enable_debate = options.get("enable_debate", True)
         top_k = options.get("top_k", 10)
+        controller_mode = resolve_controller_mode(options, enable_debate)
 
         pipeline_start = time.monotonic()
         trace: dict[str, Any] = {}
@@ -314,6 +403,10 @@ class SchedulerAgent(BaseAgent):
             weight_overrides: dict[str, float] = {}
             history: list[dict[str, Any]] = []
             action, reason = "initial", "first pass"
+            # How the NEXT pass's action was chosen; stamped on that pass's history row.
+            pending_decision: dict[str, Any] = {}
+            controller_calls = 0
+            controller_cost_s = controller_mod.CONTROLLER_COST_ESTIMATE_S
 
             while iteration < max_iter:
                 iteration += 1
@@ -327,19 +420,17 @@ class SchedulerAgent(BaseAgent):
                 # ── Step 1b: Query Planner (re-plan only) ──────────────────
                 if "query_planner" in stages:
                     t0 = time.monotonic()
-                    missing = plan_result.get("extracted_issues", [])[:3]
-                    replan_query = (
-                        f"{query}\n\n[Refine: an earlier search returned cases that did "
-                        f"not address these issues: {'; '.join(missing)}. Produce broader "
-                        f"alternative phrasings that would reach them.]"
-                    )
+                    # Feedback-driven: only the issues no top case matched, plus what the
+                    # top results are actually about (see replan_query).
+                    replan_text = replan_query(
+                        query, plan_result.get("extracted_issues", []), ranked_cases)
                     plan_result = await QueryPlannerAgent().execute(
-                        {"query_id": qid, "query": replan_query})
+                        {"query_id": qid, "query": replan_text})
                     trace["query_planner"] = {
                         "agent_name": "query_planner",
                         "status": "complete",
                         "latency_ms": _ms(t0),
-                        "input_size": len(replan_query),
+                        "input_size": len(replan_text),
                         "output_size": len(str(plan_result)),
                         "details": {
                             "legal_domain": plan_result.get("legal_domain"),
@@ -565,6 +656,13 @@ class SchedulerAgent(BaseAgent):
                     "action": action,
                     "reason": reason,
                     "stages_run": list(stages),
+                    # Who chose this pass's action (additive trace fields): "llm" (the
+                    # controller) or "rule" (headroom rule), the controller's reason and
+                    # latency, and what the rule would have picked. None on pass 1.
+                    "decided_by": pending_decision.get("decided_by"),
+                    "controller_reason": pending_decision.get("controller_reason"),
+                    "controller_latency_ms": pending_decision.get("controller_latency_ms"),
+                    "rule_choice": pending_decision.get("rule_choice"),
                     # Remedies passed over for lack of time when choosing what follows
                     # this pass: [{"action", "reason"}]. Filled in by the diagnosis below.
                     "skipped": [],
@@ -609,14 +707,71 @@ class SchedulerAgent(BaseAgent):
                     settings.scheduler_time_budget_s,
                     settings.scheduler_replan_ceiling_s)
                 skipped: list[dict[str, str]] = []
-                action, reason = _diagnose(eval_result, tried_actions, enable_debate,
-                                           unaffordable, skipped)
+                rule_action, rule_reason = _diagnose(
+                    eval_result, tried_actions, enable_debate, unaffordable, skipped)
+                action, reason = rule_action, rule_reason
+                pending_decision = {"decided_by": "rule",
+                                    "rule_choice": rule_action or "stop"}
+
+                if controller_mode == "llm":
+                    remedy_costs = {
+                        "replan": planner_ms + lat("retriever") + lat("precedent_weighting"),
+                        "rewiden": lat("retriever") + lat("precedent_weighting"),
+                        "reweight": lat("precedent_weighting"),
+                        "redebate": lat("debate")}
+                    allowed, c_skipped = controller_candidates(
+                        eval_result, tried_actions, enable_debate, remedy_costs, elapsed_s,
+                        controller_cost_s, settings.scheduler_time_budget_s,
+                        settings.scheduler_replan_ceiling_s)
+                    if not allowed:
+                        pending_decision["controller_reason"] = (
+                            "controller skipped: no remedy fits the time budget after its call"
+                            if c_skipped else "controller skipped: no remedy left")
+                        for sk in c_skipped:
+                            if sk not in skipped:
+                                skipped.append(sk)
+                    else:
+                        # Live marker so Progress can show "Controller deciding".
+                        trace["controller"] = {
+                            "agent_name": "controller", "status": "in_progress",
+                            "latency_ms": 0, "input_size": len(allowed), "output_size": 0,
+                            "details": {"iteration": iteration, "options": sorted(allowed)},
+                        }
+                        await _callback()
+                        prompt = controller_mod.build_prompt(
+                            confidence=confidence, threshold=settings.confidence_threshold,
+                            elapsed_s=elapsed_s, budget_s=settings.scheduler_time_budget_s,
+                            **controller_prompt_inputs(eval_result, plan_result,
+                                                       ranked_cases, allowed))
+                        decision = await controller_mod.decide(
+                            _get_client(), prompt, set(allowed))
+                        controller_calls += 1
+                        controller_cost_s = max(decision.latency_ms / 1000.0,
+                                                controller_cost_s * 0.5)
+                        trace.pop("controller", None)
+                        pending_decision["controller_latency_ms"] = decision.latency_ms
+                        if decision.action is None:
+                            pending_decision["controller_reason"] = (
+                                f"fell back to rule: {decision.error}")
+                        else:
+                            pending_decision.update(decided_by="llm",
+                                                    controller_reason=decision.reason)
+                            if decision.action == controller_mod.STOP:
+                                action, reason = None, "controller chose to stop"
+                            else:
+                                action = decision.action
+                                reason = decision.reason or "chosen by the controller"
+                        logger.info("scheduler.controller", iteration=iteration,
+                                    action=decision.action, rule_choice=rule_action,
+                                    latency_ms=decision.latency_ms, error=decision.error)
                 # Recorded on the pass whose result prompted the decision.
                 history[-1]["skipped"] = skipped
                 for sk in skipped:
                     logger.info("scheduler.remedy_skipped", iteration=iteration,
                                 skipped_action=sk["action"], reason=sk["reason"])
                 if action is None:
+                    # No next pass to carry the decision: keep it on the last row.
+                    history[-1]["stop_decision"] = {**pending_decision, "reason": reason}
                     logger.info("scheduler.remedies_exhausted", iteration=iteration,
                                 confidence=confidence, tried=sorted(tried_actions))
                     break
@@ -646,6 +801,8 @@ class SchedulerAgent(BaseAgent):
                     "final_confidence": best_eval.get("confidence", 0),
                     "total_pipeline_ms": elapsed_ms,
                     "debate_enabled": enable_debate,
+                    "controller_mode": controller_mode,
+                    "controller_calls": controller_calls,
                     # Adaptive-scheduling record (Q27/Q28): which agent was re-run on
                     # each pass, why, and what it did to confidence.
                     "iteration_history": history,
