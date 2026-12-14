@@ -64,6 +64,11 @@
 .pass-delta.up { color: #4ade80; }
 .pass-delta.down { color: var(--error, #ff6b6b); }
 .pass-reason { font-size: 0.75rem; color: var(--on-surface-variant); }
+.pass-decision { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; font-size: 0.78rem; color: var(--on-surface-variant); line-height: 1.5; margin-top: 0.35rem; }
+.decision-badge { flex: none; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; }
+.decision-badge.llm { color: var(--agent-scheduler, var(--primary)); }
+.decision-badge.rule { color: var(--on-surface-variant); }
+.controller-live { font-size: 0.78rem; color: var(--agent-scheduler); margin-top: 0.75rem; display: flex; align-items: center; gap: 0.5rem; }
 .pass-skipped { font-size: 0.72rem; color: var(--secondary); font-style: italic; }
 .loop-stop { font-size: 0.8rem; color: var(--on-surface-variant); line-height: 1.5; margin: 0; }
 .loop-details > summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }

@@ -265,7 +265,7 @@ const NewCasePage = () => {
             })}
             <p style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', margin: 0, lineHeight: 1.5 }}>
               {mode === 'full'
-                ? 'Runs all six agents, including the advocate / opposing debate on the top precedents.'
+                ? 'Runs every step, including the language-model debate on the top precedents and an AI controller that re-checks weak results.'
                 : 'Skips the debate stage and returns ranked precedents quickly. The debate view will be empty.'}
             </p>
           </div>

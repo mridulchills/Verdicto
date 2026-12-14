@@ -638,7 +638,7 @@ const ProgressDashboard = () => {
             <RefreshCw size={16} className={!isFinished ? "spin-slow" : ""} style={{ color: 'var(--secondary)' }}/>
           </div>
           <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', marginBottom: '0.9rem', lineHeight: 1.5 }}>
-            Target {loopThreshold.toFixed(2)}. When confidence falls short, the scheduler diagnoses the weakest signal and re-runs one agent to fix it.
+            Target {loopThreshold.toFixed(2)}. When confidence falls short, an AI controller (with a rule fallback) picks the one agent to re-run.
           </div>
           {loopRows.length === 0 ? (
             <div style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)' }}>
@@ -647,7 +647,13 @@ const ProgressDashboard = () => {
           ) : (
             <PassRows rows={loopRows.map(r => ({ ...r, kept: loopDone && r.kept }))} threshold={loopThreshold} />
           )}
-          {!isFinished && loopRows.length > 0 && loopNeedsMore && (
+          {!isFinished && apiResult?.stage_detail?.stage === 'controller' && (
+            <div className="controller-live">
+              <RefreshCw size={13} className="spin-slow" />
+              <span>Controller deciding… the AI is choosing the next fix{Array.isArray(apiResult.stage_detail.options) && apiResult.stage_detail.options.length ? ` (${apiResult.stage_detail.options.length} option${apiResult.stage_detail.options.length === 1 ? '' : 's'})` : ''}</span>
+            </div>
+          )}
+          {!isFinished && loopRows.length > 0 && loopNeedsMore && apiResult?.stage_detail?.stage !== 'controller' && (
             <div style={{ fontSize: '0.75rem', color: 'var(--agent-scheduler)', marginTop: '0.75rem' }}>Below target: running the next pass…</div>
           )}
           {loopFinal && (

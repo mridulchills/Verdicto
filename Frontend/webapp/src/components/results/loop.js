@@ -21,6 +21,15 @@ const ACTION_SKIPPED_WORDS = {
   redebate: 're-running the debate',
 };
 
+/** Imperative phrase for "AI controller chose: ...". */
+const DECISION_WORDS = {
+  reweight: 're-score the cases',
+  rewiden: 'widen the search',
+  replan: 're-plan the question',
+  redebate: 're-run the debate',
+  stop: 'stop and keep the best pass',
+};
+
 /** What the scheduler saw (the signal named in `reason`) in plain words. */
 const SIGNAL_REASONS = {
   ranking_decisiveness: 'ranking too flat',
@@ -54,6 +63,36 @@ export function normalizeSkipped(entry) {
     }));
 }
 
+const decisionWord = (a) => DECISION_WORDS[a] || (a ? String(a) : null);
+
+/**
+ * Who chose the action of a pass, from the additive trace fields (decided_by, controller_reason,
+ * rule_choice, controller_latency_ms). Null when the run predates them or on the first pass.
+ * `action` is what was chosen ('stop' for the closing decision).
+ */
+export function normalizeDecision(src, action) {
+  if (!src || (src.decided_by !== 'llm' && src.decided_by !== 'rule')) return null;
+  const ai = src.decided_by === 'llm';
+  const rule = src.rule_choice ? String(src.rule_choice) : null;
+  const reason = src.controller_reason ? String(src.controller_reason) : null;
+  return {
+    by: src.decided_by,
+    badge: ai ? 'AI decision' : 'Rule fallback',
+    chose: decisionWord(action),
+    reason,
+    ruleWould: ai && rule && action && rule !== action ? decisionWord(rule) : null,
+    latencyMs: isNum(src.controller_latency_ms) ? src.controller_latency_ms : null,
+  };
+}
+
+/** The closing decision (stop) recorded on the last pass, or null. */
+export function stopDecision(entry) {
+  const sd = entry?.stop_decision;
+  if (!sd) return null;
+  const d = normalizeDecision({ ...sd, controller_reason: sd.controller_reason || sd.reason }, 'stop');
+  return d;
+}
+
 /**
  * One row per pass: { n, action, reason, confidence, delta, skipped, kept }.
  * `history` is the scheduler's iteration_history; `trajectory` is the fallback list of confidences.
@@ -74,6 +113,8 @@ export function buildPasses({ history, trajectory, bestPass } = {}) {
       confidence,
       delta: i > 0 && isNum(confidence) && isNum(prev) ? confidence - prev : null,
       skipped: normalizeSkipped(h),
+      decision: i > 0 ? normalizeDecision(h, h?.action) : null,
+      stop: i === count - 1 ? stopDecision(h) : null,
       kept: isNum(bestPass) && bestPass === (isNum(h?.iteration) ? h.iteration : i + 1),
     });
   }
