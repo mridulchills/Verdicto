@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Microscope, Zap, Scale, Loader2, Play } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { queryLegalCases, getQueryStatus, getQuery } from '../lib/apiClient';
+import Skeleton from '../components/ui/Skeleton';
 import { formatConfidence, formatSeconds, pct } from '../components/results/format';
 
 const SAMPLE =
@@ -76,7 +77,7 @@ const ExperimentMode = () => {
     const Icon = mode.icon;
     const other = topIds(mode.key === 'fast' ? 'full' : 'fast');
     return (
-      <div key={mode.key} className="insight-card" style={{ flex: 1, backgroundColor: 'var(--surface-container)', display: 'flex', flexDirection: 'column', gap: '1rem', minWidth: 0 }}>
+      <div key={mode.key} className="insight-card" style={{ flex: '1 1 320px', backgroundColor: 'var(--surface-container)', display: 'flex', flexDirection: 'column', gap: '1rem', minWidth: 0 }}>
         <div>
           <h3 className="newsreader" style={{ fontSize: '1.5rem', color: mode.color, display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Icon size={20} /> {mode.label} mode
@@ -86,11 +87,20 @@ const ExperimentMode = () => {
 
         {!run && <div style={{ fontSize: '0.875rem', color: 'var(--on-surface-variant)' }}>{running ? 'Waiting for the other mode to finish…' : 'Not run yet.'}</div>}
         {run?.state === 'running' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.875rem', color: 'var(--secondary)' }}>
-            <Loader2 size={16} className="exp-spin" /> Running…
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.875rem', color: 'var(--secondary)' }}>
+              <Loader2 size={16} className="exp-spin" /> Running…
+            </div>
+            <Skeleton rows={3} height={36} label={`Running ${mode.label} mode`} />
+          </>
+        )}
+        {run?.state === 'error' && (
+          <div role="alert" style={{ color: 'var(--error)', fontSize: '0.875rem', display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'flex-start' }}>
+            {run.error}
+            <button type="button" className="btn-secondary" style={{ margin: 0, padding: '0.4rem 1rem', fontSize: '0.8rem' }} disabled={running}
+              onClick={async () => { setRunning(true); await runOne(mode); setRunning(false); }}>Retry {mode.label} run</button>
           </div>
         )}
-        {run?.state === 'error' && <div style={{ color: 'var(--error)', fontSize: '0.875rem' }}>{run.error}</div>}
 
         {run?.state === 'done' && (
           <>
@@ -146,14 +156,15 @@ const ExperimentMode = () => {
           placeholder="Type a legal question…"
           value={queryText}
           onChange={(e) => setQueryText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); start(); } }}
           disabled={running}
           style={{ width: '100%', resize: 'vertical' }}
         />
-        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <button className="btn-primary" style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '8px' }} onClick={start} disabled={running || queryText.trim().length < 5}>
             {running ? <Loader2 size={16} className="exp-spin" /> : <Play size={16} />} {running ? 'Running both modes…' : 'Run both modes'}
           </button>
-          <button className="icon-btn" onClick={() => setQueryText(SAMPLE)} disabled={running}>Use a sample question</button>
+          <button type="button" className="icon-btn" onClick={() => setQueryText(SAMPLE)} disabled={running}>Use a sample question</button>
           <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>The modes run one after the other because they share one local model. Total time depends on machine load; allow about a minute.</span>
         </div>
       </div>
@@ -168,7 +179,7 @@ const ExperimentMode = () => {
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: '1.5rem' }}>{MODES.map(renderColumn)}</div>
+      <div className="stack-phone" style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap' }}>{MODES.map(renderColumn)}</div>
 
       <style>{`@keyframes exp-spin { to { transform: rotate(360deg); } } .exp-spin { animation: exp-spin 1s linear infinite; }`}</style>
     </div>

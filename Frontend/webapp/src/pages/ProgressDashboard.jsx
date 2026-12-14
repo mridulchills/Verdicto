@@ -8,6 +8,7 @@ import LiveDebate from '../components/progress/LiveDebate';
 import { RUN_ESTIMATE, formatConfidence, isNum, normalizeConfidence } from '../components/results/format';
 import PassRows from '../components/results/PassRows';
 import { buildPasses, loopSummary, stopReason } from '../components/results/loop';
+import { describeFilters, recallFilters, rememberFilters } from '../lib/filters';
 
 // After the last pass is shown, hold this long before opening Results on its own.
 const HOLD_SECONDS = 4;
@@ -20,6 +21,8 @@ const ProgressDashboard = () => {
   const queryResult = location?.state?.queryResult;
   const queryText = location?.state?.queryText || '';
   const submitOptions = location?.state?.options;
+  const submitFilters = location?.state?.filters;
+  const [retryTick, setRetryTick] = useState(0);
   
   // Restore from localStorage if navigating back without state
   const [apiResult, setApiResult] = useState(() => {
@@ -69,14 +72,17 @@ const ProgressDashboard = () => {
     if (queryText) localStorage.setItem('verdicto_active_query_text', queryText);
   }, [queryText]);
 
+  const shownFilters = (submitFilters && Object.keys(submitFilters).length ? submitFilters : null) || recallFilters(apiResult?.query_id);
+  const filtersText = describeFilters(shownFilters);
+
   // On completion show a short "opening results" moment, then redirect (button skips the wait).
   const goToResults = React.useCallback(async () => {
     if (!apiResult?.query_id) return;
     let finalResult = apiResult;
     try { finalResult = await getQuery(apiResult.query_id); } catch { /* fall back to the status payload */ }
     clearActiveJob();
-    navigate(`/results/${apiResult.query_id}`, { state: { queryResult: finalResult, queryText: activeQueryText } });
-  }, [apiResult, activeQueryText, navigate]);
+    navigate(`/results/${apiResult.query_id}`, { state: { queryResult: finalResult, queryText: activeQueryText, filters: shownFilters } });
+  }, [apiResult, activeQueryText, navigate, shownFilters]);
   const goRef = useRef(goToResults);
   useEffect(() => { goRef.current = goToResults; }, [goToResults]);
   const [secsLeft, setSecsLeft] = useState(HOLD_SECONDS);
@@ -91,11 +97,12 @@ const ProgressDashboard = () => {
       setStartedAt(t);
       setNow(t);
       const options = submitOptions && typeof submitOptions === 'object' ? submitOptions : {};
-      queryLegalCases({ query: activeQueryText, options })
-        .then(res => setApiResult(res))
+      const filters = submitFilters && typeof submitFilters === 'object' ? submitFilters : {};
+      queryLegalCases({ query: activeQueryText, options, filters })
+        .then(res => { rememberFilters(res?.query_id, filters); setApiResult(res); })
         .catch(err => { submittedRef.current = false; setApiError(err.message); });
     }
-  }, [activeQueryText, apiResult, queryText, submitOptions]);
+  }, [activeQueryText, apiResult, queryText, submitOptions, submitFilters, retryTick]);
 
   const [pickedTab, setCenterTab] = useState(null);
   const [metaPage, setMetaPage] = useState(0);
@@ -293,6 +300,7 @@ const ProgressDashboard = () => {
           {apiError && (
             <div style={{ color: 'var(--error)', padding: '1rem', border: '1px solid var(--error)', borderRadius: '4px' }}>
               <strong>BACKEND ERROR:</strong> {apiError}
+              <div style={{ marginTop: '0.75rem' }}><button type="button" className="btn-secondary" style={{ margin: 0, padding: '0.4rem 1rem', fontSize: '0.8rem' }} onClick={() => { submittedRef.current = false; setApiError(null); setRetryTick((n) => n + 1); }}>Retry</button></div>
             </div>
           )}
           <div ref={bottomRef} />
@@ -311,7 +319,8 @@ const ProgressDashboard = () => {
         {apiError && (
           <div style={{ color: 'var(--error)', padding: '1rem', border: '1px solid var(--error)', borderRadius: '4px' }}>
             <strong>BACKEND ERROR:</strong> {apiError}
-            <div style={{ marginTop: '0.5rem', fontSize: '0.75rem' }}>Please ensure the FastAPI server is running on port 8000.</div>
+            <div style={{ marginTop: '0.5rem', fontSize: '0.75rem' }}>Check that the Verdicto API and Ollama are running, then retry.</div>
+            <div style={{ marginTop: '0.75rem' }}><button type="button" className="btn-secondary" style={{ margin: 0, padding: '0.4rem 1rem', fontSize: '0.8rem' }} onClick={() => { submittedRef.current = false; setApiError(null); setRetryTick((n) => n + 1); }}>Retry</button></div>
           </div>
         )}
         <div style={{ color: agents[currentAgentTag]?.color || 'var(--primary)', marginTop: 'auto' }}>
@@ -416,9 +425,9 @@ const ProgressDashboard = () => {
   }
 
   return (
-    <div style={{ display: 'flex', gap: '1.5rem', height: '100%' }}>
+    <div className="prog-wrap" style={{ display: 'flex', gap: '1.5rem', height: '100%' }}>
       {/* Left Panel — Execution Timeline */}
-      <div style={{ flex: '0 0 240px', display: 'flex', flexDirection: 'column' }}>
+      <div className="prog-left" style={{ flex: '0 0 240px', display: 'flex', flexDirection: 'column' }}>
         <h3 className="newsreader" style={{ fontSize: '1.5rem', marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Activity size={20} style={{ color: 'var(--secondary)' }}/> Execution Timeline
         </h3>
@@ -459,12 +468,17 @@ const ProgressDashboard = () => {
       </div>
 
       {/* Center Panel — Agent Activity Viewer */}
-      <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '1rem', position: 'relative' }}>
-        <div style={{ display: 'flex', gap: '1rem', borderBottom: '1px solid var(--outline-variant-ghost)', position: 'relative', zIndex: 10 }}>
+      <div className="prog-center" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '1rem', position: 'relative' }}>
+        {filtersText && (
+          <div style={{ zIndex: 1, position: 'relative', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '0.75rem', color: 'var(--on-surface-variant)' }}>
+            Search filters <span className="chip filter-chip">{filtersText}</span>
+          </div>
+        )}
+        <div role="tablist" aria-label="Run detail" className="scroll-x" style={{ display: 'flex', gap: '1rem', borderBottom: '1px solid var(--outline-variant-ghost)', position: 'relative', zIndex: 10 }}>
           {[{ label: 'Execution Logs', key: 'logs' }, { label: 'Live Debate', key: 'debate' }, { label: 'Metadata Vectors', key: 'vectors' }].map((tab) => {
             const isActive = centerTab === tab.key;
             return (
-              <div key={tab.key} onClick={() => setCenterTab(tab.key)} style={{ 
+              <button type="button" role="tab" aria-selected={isActive} key={tab.key} onClick={() => setCenterTab(tab.key)} style={{ background: 'none', border: 'none', borderRadius: 0, whiteSpace: 'nowrap', fontFamily: 'inherit', 
                 padding: '0.75rem 1rem', fontSize: '0.875rem',
                 color: isActive ? agents[currentAgentTag].color : 'var(--on-surface-variant)',
                 borderBottom: isActive ? `2px solid ${agents[currentAgentTag].color}` : '2px solid transparent',
@@ -472,7 +486,7 @@ const ProgressDashboard = () => {
                 transition: 'color 0.2s, border-color 0.2s',
               }}>
                 {tab.label}
-              </div>
+              </button>
             );
           })}
         </div>
@@ -489,7 +503,7 @@ const ProgressDashboard = () => {
             <span style={{ fontSize: '0.875rem', color: 'var(--secondary)', fontWeight: 600 }}>
               {loopDone ? `Analysis complete. Opening results in ${secsLeft} s` : 'Analysis complete. Replaying the confidence loop…'}
             </span>
-            <button onClick={goToResults} style={{ padding: '0.3rem 0.9rem', fontSize: '0.8rem', fontWeight: 600, backgroundColor: 'var(--secondary)', color: 'var(--surface)', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Open results now</button>
+            <button type="button" onClick={goToResults} style={{ padding: '0.3rem 0.9rem', fontSize: '0.8rem', fontWeight: 600, backgroundColor: 'var(--secondary)', color: 'var(--surface)', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Open results now</button>
           </div>
         )}
 
@@ -538,11 +552,11 @@ const ProgressDashboard = () => {
                   {/* Summary row */}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem' }}>
                     {[
-                      { label: 'FAISS HITS',    value: faissHits ?? '—', icon: <Cpu size={14}/>,      color: 'var(--agent-retriever)' },
-                      { label: 'BM25 HITS',     value: bm25Hits  ?? '—', icon: <Hash size={14}/>,     color: 'var(--agent-planner)'   },
-                      { label: 'AFTER RRF',     value: afterRrf ?? (candidates.length || '—'), icon: <Layers size={14}/>, color: 'var(--secondary)' },
-                    ].map(({ label, value, icon, color }) => (
-                      <div key={label} style={{ backgroundColor: 'var(--surface-container)', borderRadius: '4px', padding: '0.75rem 1rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      { label: 'FAISS HITS', hint: 'Cases found by semantic (vector) similarity search.',    value: faissHits ?? '—', icon: <Cpu size={14}/>,      color: 'var(--agent-retriever)' },
+                      { label: 'BM25 HITS', hint: 'Cases found by keyword (full-text) search.',     value: bm25Hits  ?? '—', icon: <Hash size={14}/>,     color: 'var(--agent-planner)'   },
+                      { label: 'AFTER RRF', hint: 'RRF (Reciprocal Rank Fusion) merges the two ranked lists into one candidate pool.',     value: afterRrf ?? (candidates.length || '—'), icon: <Layers size={14}/>, color: 'var(--secondary)' },
+                    ].map(({ label, hint, value, icon, color }) => (
+                      <div key={label} title={hint} style={{ backgroundColor: 'var(--surface-container)', borderRadius: '4px', padding: '0.75rem 1rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                         <span style={{ fontSize: '0.65rem', color: 'var(--on-surface-variant)', letterSpacing: '0.08em', display: 'flex', alignItems: 'center', gap: '4px' }}>{icon} {label}</span>
                         <span style={{ fontSize: '1.25rem', fontFamily: 'monospace', fontWeight: 700, color }}>{value}</span>
                       </div>
@@ -558,7 +572,7 @@ const ProgressDashboard = () => {
 
                       {/* Column headers */}
                       <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr', gap: '0.5rem', fontSize: '0.65rem', color: 'var(--on-surface-variant)', letterSpacing: '0.06em', padding: '0 0.25rem' }}>
-                        <span>CASE ID</span><span>RRF</span><span>FAISS</span><span>BM25</span>
+                        <span>CASE ID</span><span title="Fused score from Reciprocal Rank Fusion">RRF</span><span title="Semantic similarity score">FAISS</span><span title="Keyword match score">BM25</span>
                       </div>
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
@@ -617,7 +631,7 @@ const ProgressDashboard = () => {
       </div>
 
       {/* Right Panel — live run state */}
-      <div className="scrollbar-hide" style={{ flex: '0 0 320px', display: 'flex', flexDirection: 'column', gap: '1.5rem', overflowY: 'auto', minHeight: 0 }}>
+      <div className="scrollbar-hide prog-right" style={{ flex: '0 0 320px', display: 'flex', flexDirection: 'column', gap: '1.5rem', overflowY: 'auto', minHeight: 0 }}>
         <div className="insight-card" style={{ padding: '1.5rem', backgroundColor: 'var(--surface-container-low)', border: loopActive ? '1px solid var(--agent-scheduler)' : '1px solid transparent' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
             <span className="newsreader" style={{ fontSize: '1.25rem' }}>Confidence loop</span>

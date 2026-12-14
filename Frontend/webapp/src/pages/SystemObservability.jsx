@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Server, Activity, Terminal, BrainCircuit, RefreshCw, BarChart2, ShieldAlert, CheckCircle2, XCircle, AlertTriangle } from 'lucide-react';
 import { getHealthStatus, getSystemStats } from '../lib/apiClient';
+import StateCard from '../components/results/StateCard';
+import Skeleton from '../components/ui/Skeleton';
+import LegalTerm from '../components/results/LegalTerm';
 
 const SystemObservability = () => {
   const [activeTab, setActiveTab] = useState('health');
@@ -15,7 +18,7 @@ const SystemObservability = () => {
       if (h.status === 'fulfilled') setHealth(h.value);
       if (s.status === 'fulfilled') setStats(s.value);
       if (h.status === 'rejected' && s.status === 'rejected') {
-        setError('Cannot reach backend. Is uvicorn running on port 8000?');
+        setError('Cannot reach the Verdicto API. Check that the backend is running.');
       }
     } catch (e) {
       setError(e.message);
@@ -60,7 +63,7 @@ const SystemObservability = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', height: '100%', paddingBottom: '3rem' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderBottom: '1px solid var(--outline-variant-ghost)', paddingBottom: '1.5rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '1rem', borderBottom: '1px solid var(--outline-variant-ghost)', paddingBottom: '1.5rem' }}>
         <div>
           <h2 className="newsreader" style={{ fontSize: '2rem', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.5rem' }}>
             <Server size={24} style={{ color: 'var(--primary)' }}/> System Observability
@@ -74,15 +77,20 @@ const SystemObservability = () => {
         </div>
       </div>
 
+      {error && !health && !stats ? (
+        <StateCard kind="error" title="System status is unavailable" message={error} onRetry={fetchData} />
+      ) : loading && !health && !stats ? (
+        <Skeleton rows={4} height={96} label="Loading system status" />
+      ) : (<>
       {error && (
-        <div style={{ padding: '1rem', backgroundColor: 'rgba(255,180,171,0.1)', border: '1px solid var(--error)', borderRadius: '4px', color: 'var(--error)', fontSize: '0.875rem' }}>
+        <div role="alert" style={{ padding: '1rem', backgroundColor: 'rgba(255,180,171,0.1)', border: '1px solid var(--error)', borderRadius: '4px', color: 'var(--error)', fontSize: '0.875rem' }}>
           {error}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: '1rem' }}>
+      <div role="tablist" className="scroll-x" style={{ display: 'flex', gap: '1rem' }}>
         {['health', 'stats', 'agents'].map((tab) => (
-          <button key={tab}
+          <button key={tab} type="button" role="tab" aria-selected={activeTab === tab}
             className={`nav-link ${activeTab === tab ? 'active' : ''}`}
             style={{ flex: 1, justifyContent: 'center', border: 'none', background: activeTab === tab ? 'var(--surface-container-high)' : 'transparent', color: activeTab === tab ? 'var(--primary)' : 'var(--on-surface-variant)' }}
             onClick={() => setActiveTab(tab)}
@@ -96,7 +104,7 @@ const SystemObservability = () => {
 
       <div style={{ flex: 1, display: 'flex', gap: '2rem' }}>
         {activeTab === 'health' && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1rem', width: '100%', alignContent: 'start' }}>
+          <div className="rg" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1rem', width: '100%', alignContent: 'start' }}>
             {[
               { name: 'PostgreSQL Database', key: 'database', desc: 'Stores case metadata, query history, and full-text search indexes.' },
               { name: 'FAISS Vector Index', key: 'faiss', desc: `In-memory index for semantic similarity search${typeof faissCount === 'number' ? ` across ${faissCount.toLocaleString()} case embeddings` : ''}.` },
@@ -138,7 +146,7 @@ const SystemObservability = () => {
         )}
 
         {activeTab === 'stats' && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1.5rem', width: '100%', alignContent: 'start' }}>
+          <div className="rg" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1.5rem', width: '100%', alignContent: 'start' }}>
             <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', textAlign: 'center', padding: '2rem' }}>
               <div style={{ fontSize: '3rem', fontFamily: 'monospace', fontWeight: 700, color: 'var(--primary)' }}>{stats?.total_cases ?? '—'}</div>
               <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em', marginTop: '0.5rem' }}>INDEXED CASES</div>
@@ -163,7 +171,7 @@ const SystemObservability = () => {
 
             <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', padding: '1.5rem', gridColumn: '1 / -1' }}>
               <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em', marginBottom: '1rem' }}>CORPUS</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem' }}>
+              <div className="rg" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem' }}>
                 {[
                   ['Cases', typeof stats?.total_cases === 'number' ? stats.total_cases.toLocaleString() : '—'],
                   ['Citation edges (in corpus)', typeof stats?.citation_edges === 'number' ? stats.citation_edges.toLocaleString() : 'Not available yet'],
@@ -180,7 +188,7 @@ const SystemObservability = () => {
             <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', padding: '1.5rem', gridColumn: '1 / -1' }}>
               <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em', marginBottom: '1rem' }}>RUN STATISTICS</div>
               {runs ? (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '1rem' }}>
+                <div className="rg" style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '1rem' }}>
                   {[
                     ['Total runs', runs.total ?? '—'],
                     ['Median time', fmtSec(runs.median_ms)],
@@ -207,10 +215,10 @@ const SystemObservability = () => {
         )}
 
         {activeTab === 'agents' && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem', width: '100%', alignContent: 'start' }}>
+          <div className="rg" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem', width: '100%', alignContent: 'start' }}>
             {[
               { name: 'Query Planner', desc: 'Uses the local LLM to extract legal issues, domain and reformulated search queries from the question.', color: 'var(--agent-planner)' },
-              { name: 'Retriever', desc: 'Fuses FAISS dense vector search with PostgreSQL full-text ranking using Reciprocal Rank Fusion (RRF).', color: 'var(--agent-retriever)' },
+              { name: 'Retriever', desc: 'Fuses FAISS dense vector search with PostgreSQL full-text ranking using Reciprocal Rank Fusion.', color: 'var(--agent-retriever)' },
               { name: 'Precedent Weighter', desc: 'Scores each precedent on citation count, bench size, recency, domain match and factual alignment.', color: 'var(--agent-weighting)' },
               { name: 'Debate Agent', desc: 'An advocate and an opposing agent argue for and against each top precedent; a synthesis step re-ranks them.', color: 'var(--agent-debate)' },
               { name: 'Evaluator', desc: 'Computes a confidence score from retrieval agreement, issue coverage, ranking decisiveness and debate consensus.', color: 'var(--agent-evaluator)' },
@@ -224,6 +232,7 @@ const SystemObservability = () => {
           </div>
         )}
       </div>
+      </>)}
       <style>{`
         @keyframes spin-slow { 100% { transform: rotate(360deg); } }
         .spin-slow { animation: spin-slow 1s linear infinite; }

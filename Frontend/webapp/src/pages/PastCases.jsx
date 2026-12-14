@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Search, FolderArchive, ArrowRight, Loader2, RefreshCw, Network, ArrowDownWideNarrow, ArrowUpNarrowWide } from 'lucide-react';
+import { Search, FolderArchive, ArrowRight, RefreshCw, Network, ArrowDownWideNarrow, ArrowUpNarrowWide } from 'lucide-react';
 import { listQueries } from '../lib/apiClient';
 import { questionLabel } from '../lib/questionDisplay';
 import { useNavigate } from 'react-router-dom';
 import { formatConfidence, formatSeconds, formatWhen } from '../components/results/format';
+import StateCard from '../components/results/StateCard';
+import Skeleton from '../components/ui/Skeleton';
+import { describeFilters, recallFilters } from '../lib/filters';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const isRecorded = iso => !!iso && Date.now() - new Date(iso).getTime() > DAY_MS;
@@ -98,7 +101,7 @@ const PastCases = () => {
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative', width: '300px' }}>
+          <div style={{ position: 'relative', width: '300px', maxWidth: '100%' }}>
             <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--on-surface-variant)' }} />
             <input
               className="docket-input"
@@ -114,7 +117,7 @@ const PastCases = () => {
             <option value="processing">Processing</option>
             <option value="failed">Failed</option>
           </select>
-          <button className="icon-btn" style={{ padding: '0.5rem 1rem' }} onClick={() => setNewestFirst(v => !v)} title="Toggle date order">
+          <button type="button" className="icon-btn" style={{ padding: '0.5rem 1rem' }} onClick={() => setNewestFirst(v => !v)} title="Toggle date order">
             {newestFirst ? <ArrowDownWideNarrow size={16} /> : <ArrowUpNarrowWide size={16} />} {newestFirst ? 'Newest first' : 'Oldest first'}
           </button>
           <button className="icon-btn" style={{ padding: '0.5rem 1rem' }} onClick={fetchCases} disabled={loading}>
@@ -123,25 +126,21 @@ const PastCases = () => {
         </div>
       </div>
 
-      {error && (
-        <div style={{ padding: '1rem', backgroundColor: 'rgba(255,180,171,0.1)', border: '1px solid var(--error)', borderRadius: '4px', color: 'var(--error)', fontSize: '0.875rem' }}>
-          {error}
-        </div>
-      )}
-
       <div className="insight-card" style={{ backgroundColor: 'var(--surface-container)', padding: '0', overflow: 'hidden' }}>
         {loading ? (
-          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '300px', flexDirection: 'column', gap: '1rem' }}>
-            <Loader2 size={32} className="spin-slow" style={{ color: 'var(--primary)' }} />
-            <span style={{ color: 'var(--on-surface-variant)' }}>Loading query history...</span>
-          </div>
+          <div style={{ padding: '1.25rem' }}><Skeleton rows={5} height={56} label="Loading query history" /></div>
+        ) : error ? (
+          <StateCard kind="error" title="Could not load past queries" message={`The API said: “${error}”.`} onRetry={fetchCases} />
         ) : filtered.length === 0 ? (
           <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '300px', flexDirection: 'column', gap: '1rem', color: 'var(--on-surface-variant)' }}>
             <FolderArchive size={40} style={{ opacity: 0.4 }}/>
-            <p>No past queries found. {searchQuery || statusFilter !== 'all' ? 'Try a different search or filter.' : 'Submit a query from the New Case page to see results here.'}</p>
+            <p style={{ textAlign: 'center', padding: '0 1rem' }}>No past queries found. {searchQuery || statusFilter !== 'all' ? 'Try a different search or filter.' : 'Submit a query from the New Case page to see results here.'}</p>
+            {searchQuery || statusFilter !== 'all'
+              ? <button type="button" className="btn-secondary" style={{ margin: 0 }} onClick={() => { setSearchQuery(''); setStatusFilter('all'); }}>Clear search and filters</button>
+              : <button type="button" className="btn-primary" style={{ margin: 0 }} onClick={() => navigate('/')}>Start a New Case</button>}
           </div>
         ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+          <table className="pc-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
             <thead style={{ backgroundColor: 'var(--surface-container-low)', color: 'var(--on-surface-variant)', fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.05em' }}>
               <tr>
                 <th style={th}>QUERY</th>
@@ -158,20 +157,23 @@ const PastCases = () => {
                 const recorded = isRecorded(cs.created_at);
                 return (
                   <tr key={cs.query_id}
+                    tabIndex={done ? 0 : undefined}
+                    onKeyDown={e => { if (done && e.key === 'Enter' && e.target === e.currentTarget) open(cs); }}
                     style={{ borderBottom: '1px solid var(--outline-variant-ghost)', transition: 'background 0.2s', cursor: done ? 'pointer' : 'default', opacity: done ? 1 : 0.85 }}
                     onMouseEnter={e => { if (done) e.currentTarget.style.backgroundColor = 'var(--surface-container-high)'; }}
                     onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
                     onClick={() => open(cs)}
                   >
-                    <td style={{ ...td, maxWidth: '380px' }}>
+                    <td data-label="Query" style={{ ...td, maxWidth: '380px' }}>
                       <div style={{ fontWeight: 600, color: 'var(--on-surface)', marginBottom: '6px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={questionLabel(cs.query_text)}>{questionLabel(cs.query_text)}</div>
                       <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
                         <span style={{ fontSize: '0.75rem', color: 'var(--tertiary)' }}>#{cs.query_id.slice(0, 8)}</span>
                         {recorded && <span className="chip" style={chipStyle('233, 195, 73', 'var(--secondary)')}>Recorded run</span>}
                         <ModeChip debateEnabled={cs.debate_enabled} />
+                        {describeFilters(recallFilters(cs.query_id)) && <span className="chip filter-chip">{describeFilters(recallFilters(cs.query_id))}</span>}
                       </div>
                     </td>
-                    <td style={{ ...td, maxWidth: '260px', fontSize: '0.85rem' }}>
+                    <td data-label="Top precedent" style={{ ...td, maxWidth: '260px', fontSize: '0.85rem' }}>
                       {cs.top_result_title
                         ? <>
                             <div style={{ color: 'var(--on-surface)' }}>{cs.top_result_title}</div>
@@ -185,24 +187,24 @@ const PastCases = () => {
                             {isNum(cs.confidence) ? <>Confidence <strong style={{ color: 'var(--primary)' }}>{formatConfidence(cs.confidence)}</strong></> : '—'}
                           </span>}
                     </td>
-                    <td style={{ ...td, color: 'var(--on-surface-variant)', fontSize: '0.875rem' }}>{formatDate(cs.created_at)}</td>
-                    <td style={td}>
+                    <td data-label="Date" style={{ ...td, color: 'var(--on-surface-variant)', fontSize: '0.875rem' }}>{formatDate(cs.created_at)}</td>
+                    <td data-label="Status" style={td}>
                       <StatusChip status={cs.status} />
                       {cs.status === 'processing' && <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '4px' }}>Not finished — no results yet</div>}
                       {cs.status === 'failed' && <div style={{ fontSize: '0.7rem', color: 'var(--on-surface-variant)', marginTop: '4px' }}>No results stored</div>}
                     </td>
-                    <td style={{ ...td, fontFamily: 'monospace', color: 'var(--primary)', whiteSpace: 'nowrap' }}>
+                    <td data-label="Time" style={{ ...td, fontFamily: 'monospace', color: 'var(--primary)', whiteSpace: 'nowrap' }}>
                       {formatSeconds(cs.processing_time_ms) || '—'}
                     </td>
-                    <td style={{ ...td, textAlign: 'right' }}>
+                    <td className="pc-actions" style={{ ...td, textAlign: 'right' }}>
                       <div style={{ display: 'flex', gap: '0.25rem', justifyContent: 'flex-end' }}>
                       {done && cs.debate_enabled !== false && (
-                        <button className="icon-btn" style={{ border: 'none' }} title="Open debate"
+                        <button className="icon-btn" style={{ border: 'none' }} title="Open debate" aria-label="Open debate"
                           onClick={e => { e.stopPropagation(); navigate(`/debate/${cs.query_id}`); }}>
                           <Network size={18} />
                         </button>
                       )}
-                      {done && <button className="icon-btn" style={{ border: 'none' }} title="Open results"><ArrowRight size={18} /></button>}
+                      {done && <button className="icon-btn" style={{ border: 'none' }} title="Open results" aria-label="Open results"><ArrowRight size={18} /></button>}
                       </div>
                     </td>
                   </tr>

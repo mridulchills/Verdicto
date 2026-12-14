@@ -58,13 +58,13 @@ const describeIndex = (health, stats, loaded) => {
   return { text: health.faiss ? String(health.faiss) : '-', color: health.faiss ? BAD : MUTED };
 };
 
-const Sidebar = () => {
+const Sidebar = ({ open = false }) => {
   const { loaded, health, stats, active } = useSystemStatus();
   const llm = describeLlm(health, loaded);
   const index = describeIndex(health, stats, loaded);
   const jobs = active == null ? { text: '-', color: MUTED } : { text: String(active), color: active > 0 ? 'var(--primary)' : MUTED };
   return (
-    <aside className="sidebar" style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '280px', backgroundColor: 'var(--surface-container-lowest)', borderRight: '1px solid var(--outline-variant-ghost)', padding: '1.5rem', flexShrink: 0, overflow: 'hidden' }}>
+    <aside className={`sidebar ${open ? 'open' : ''}`} style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '280px', backgroundColor: 'var(--surface-container-lowest)', borderRight: '1px solid var(--outline-variant-ghost)', padding: '1.5rem', flexShrink: 0, overflow: 'hidden' }}>
       {/* Product Logo / Name */}
       <div style={{ paddingBottom: '1.5rem', borderBottom: '1px solid var(--outline-variant-ghost)', marginBottom: '1rem', flexShrink: 0 }}>
         <h1 className="newsreader" style={{ fontSize: '1.5rem', color: 'var(--primary)', letterSpacing: '-0.02em', display: 'flex', alignItems: 'center', gap: '8px' }}>
