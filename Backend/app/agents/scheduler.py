@@ -105,8 +105,9 @@ def _debated_first(ranked_cases: list[dict[str, Any]],
     Re-running the weighter (reweight/rewiden) re-sorts the whole list and would push the
     debated cases out of the shown top-k, leaving results with no debate text. The debate
     ran once and its verdict still stands, so later passes keep it in the candidate set.
-    Debated cases that the new pass no longer retrieved are simply absent — never
-    re-inserted. The final display order is then set by score (see _order_by_score).
+    Debated cases that the new pass no longer retrieved are absent here; the evaluator
+    scores only what the pass retrieved. When the results are built, _with_debated carries
+    them back in from the pass that debated them. The display order is set by score.
     """
     if not final_ranking:
         return ranked_cases
@@ -114,6 +115,37 @@ def _debated_first(ranked_cases: list[dict[str, Any]],
     head = [case_map[cid] for cid in final_ranking if cid in case_map]
     head_ids = {c["case_id"] for c in head}
     return head + [c for c in ranked_cases if c["case_id"] not in head_ids]
+
+
+def _with_debated(ranked_cases: list[dict[str, Any]], final_ranking: list[str],
+                  debated_records: Mapping[str, dict[str, Any]], top_k: int,
+                  ) -> tuple[list[dict[str, Any]], list[str]]:
+    """The candidates to show: the best pass's top_k, plus every debated case it lost.
+
+    The debate that is reported (best_debate) may have run on an earlier pass than the
+    best one. A later pass (reweight, rewiden, replan) can retrieve a different pool, so a
+    case the debate ranked may be absent from it, or sit below top_k. Showing the debate's
+    verdict and synthesis without those cases is a contradiction, so each missing debated
+    case is carried over as the record the debating pass scored (its real score, never
+    recomputed). A debated case the best pass still has is taken from the best pass.
+    Carried cases take the place of the lowest-ranked non-debated cases so the list stays
+    at top_k. Returns (cases, ids of the carried-over cases).
+    """
+    if not final_ranking:
+        return ranked_cases[:top_k], []
+    current = {c["case_id"]: c for c in ranked_cases}
+    debated: list[dict[str, Any]] = []
+    carried: list[str] = []
+    for cid in final_ranking:
+        if cid in current:
+            debated.append(current[cid])
+        elif cid in debated_records:
+            debated.append(debated_records[cid])
+            carried.append(cid)
+    debated_ids = {c["case_id"] for c in debated}
+    room = max(top_k - len(debated), 0)
+    rest = [c for c in ranked_cases if c["case_id"] not in debated_ids][:room]
+    return debated + rest, carried
 
 
 # Evaluator signal name -> the short name used in the API's confidence object.
@@ -392,12 +424,16 @@ class SchedulerAgent(BaseAgent):
             best_confidence = -1.0
             best_iteration = 0
             best_eval_trace: dict[str, Any] = {}
+            best_debated_records: dict[str, dict[str, Any]] = {}
 
             # Adaptive-scheduling state, carried across iterations.
             retrieval_result: dict[str, Any] = {}
             weight_result: dict[str, Any] = {}
             ranked_cases: list[dict[str, Any]] = []
             debate_result: dict[str, Any] = {}
+            # The case records the current debate_result ranked, as the debating pass
+            # scored them. Lets the results keep every debated case (see _with_debated).
+            debated_records: dict[str, dict[str, Any]] = {}
             tried_actions: set[str] = set()
             variant_index = 0
             weight_overrides: dict[str, float] = {}
@@ -567,6 +603,7 @@ class SchedulerAgent(BaseAgent):
                             "disagreement_flags": [],
                         }
                     debate_ms = _ms(t0)
+                    debated_records = {c["case_id"]: c for c in ranked_cases}
 
                     # Let consumers show case names instead of raw ids.
                     _titles = {c["case_id"]: c.get("title") for c in ranked_cases}
@@ -679,6 +716,7 @@ class SchedulerAgent(BaseAgent):
                     best_result = {"ranked_cases": ranked_cases}
                     best_eval = eval_result
                     best_debate = debate_result
+                    best_debated_records = debated_records
 
                 # Decision: iterate or finalize
                 if not eval_result.get("needs_refinement", False):
@@ -788,7 +826,7 @@ class SchedulerAgent(BaseAgent):
             # pass happened to run last.
             if best_eval_trace:
                 trace["evaluator"] = {**best_eval_trace, "details": {
-                    **best_eval_trace["details"], "best_pass": True}}
+                    **best_eval_trace["details"], "best_pass": best_iteration}}
 
             trace["scheduler"] = {
                 "agent_name": "scheduler",
@@ -840,7 +878,19 @@ class SchedulerAgent(BaseAgent):
                             }
 
             results = []
-            ranked = best_result.get("ranked_cases", [])[:top_k]
+            final_ranking = list(best_debate.get("final_ranking") or [])
+            ranked, carried_ids = _with_debated(
+                best_result.get("ranked_cases", []), final_ranking, best_debated_records, top_k)
+            if carried_ids:
+                trace["scheduler"]["details"]["carried_debated_cases"] = {
+                    "case_ids": carried_ids,
+                    "debated_in_pass": next((h["iteration"] for h in history
+                                             if h["stages_run"] and "debate" in h["stages_run"]), None),
+                    "best_pass": best_iteration,
+                    "note": ("Debated cases the best pass did not retrieve, shown with the "
+                             "score the debating pass gave them."),
+                }
+                logger.info("scheduler.debated_cases_carried", query_id=qid, case_ids=carried_ids)
 
             # Normalize RRF scores to [0,1] across the result set so final_score is meaningful
             rrf_vals = [c.get("rrf_score", 0) or 0 for c in ranked]
@@ -859,7 +909,6 @@ class SchedulerAgent(BaseAgent):
                 raw_rrf = case.get("rrf_score", 0) or 0
                 # Normalize RRF to [0.5, 1.0] range — top result gets 1.0, last gets 0.5
                 norm_rrfs[case.get("case_id", "")] = 0.5 + 0.5 * (raw_rrf - rrf_min) / rrf_range
-            final_ranking = list(best_debate.get("final_ranking") or [])
             ranked = _order_by_score(ranked)
             issues_for_match = plan_result.get("extracted_issues", [])
 
@@ -910,6 +959,7 @@ class SchedulerAgent(BaseAgent):
                     "final_score": round(final, 4),
                     "debate_rank": debate_rank,
                     "debate_pick": debate_pick,
+                    "carried_over": case.get("case_id", "") in carried_ids,
                     "score_components": case.get("score_components"),
                     "matched_issues": matched_issues_for_case(issues_for_match, case),
                     "snippet": snippet,
