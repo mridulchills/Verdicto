@@ -8,7 +8,7 @@ import LiveDebate from '../components/progress/LiveDebate';
 import { RUN_ESTIMATE, formatConfidence, isNum, normalizeConfidence } from '../components/results/format';
 import PassRows from '../components/results/PassRows';
 import { buildPasses, loopSummary, stopReason } from '../components/results/loop';
-import { describeFilters, recallFilters, rememberFilters } from '../lib/filters';
+import { describeFilters, recallFilters, rememberFilters, yearFilters } from '../lib/filters';
 
 // After the last pass is shown, hold this long before opening Results on its own.
 const HOLD_SECONDS = 4;
@@ -72,7 +72,7 @@ const ProgressDashboard = () => {
     if (queryText) localStorage.setItem('verdicto_active_query_text', queryText);
   }, [queryText]);
 
-  const shownFilters = (submitFilters && Object.keys(submitFilters).length ? submitFilters : null) || recallFilters(apiResult?.query_id);
+  const shownFilters = yearFilters(apiResult?.filters) || yearFilters(submitFilters) || yearFilters(recallFilters(apiResult?.query_id));
   const filtersText = describeFilters(shownFilters);
 
   // On completion show a short "opening results" moment, then redirect (button skips the wait).

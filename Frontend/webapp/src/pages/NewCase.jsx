@@ -3,7 +3,7 @@ import { Upload, FileText, CheckCircle2, Zap, Play, Trash2, File as FileIcon, Li
 import { useNavigate } from 'react-router-dom';
 import { extractFileText } from '../lib/apiClient';
 import { RUN_ESTIMATE } from '../components/results/format';
-import { DOMAINS, NO_FILTERS, YEAR_MAX, YEAR_MIN, describeFilters, isFiltered, toApiFilters } from '../lib/filters';
+import { NO_FILTERS, YEAR_MAX, YEAR_MIN, describeFilters, isFiltered, toApiFilters } from '../lib/filters';
 
 const YEARS = Array.from({ length: YEAR_MAX - YEAR_MIN + 1 }, (_, i) => YEAR_MIN + i);
 
@@ -244,14 +244,8 @@ const NewCasePage = () => {
                   {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
                 </select>
               </label>
-              <label>LEGAL DOMAIN
-                <select id="filter-domain" name="filter-domain" value={filters.domain} onChange={(e) => setFilters((f) => ({ ...f, domain: e.target.value }))}>
-                  <option value="">Any domain</option>
-                  {DOMAINS.map((d) => <option key={d} value={d}>{d[0].toUpperCase() + d.slice(1)}</option>)}
-                </select>
-              </label>
               {isFiltered(filters) && <button type="button" className="link-btn" style={{ fontSize: '0.8rem', paddingBottom: '0.5rem' }} onClick={() => setFilters(NO_FILTERS)}>Reset filters</button>}
-              <p className="filters-note">The corpus covers {YEAR_MIN}–{YEAR_MAX}. Filters are sent with the question and shown on the Progress and Results pages.</p>
+              <p className="filters-note">The corpus covers {YEAR_MIN}–{YEAR_MAX}. The year range limits both the semantic and keyword search, and is shown on the Progress and Results pages.</p>
             </div>
           )}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', padding: '0.6rem 1.5rem', borderTop: '1px solid var(--surface-container-high)', fontSize: '0.75rem' }}>

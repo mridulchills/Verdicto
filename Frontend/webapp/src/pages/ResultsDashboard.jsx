@@ -18,7 +18,7 @@ import ExportButton from '../components/ExportButton';
 import Skeleton from '../components/ui/Skeleton';
 import { useToast } from '../components/ui/Toast';
 import { caseListText, citationLine, copyText } from '../lib/clipboard';
-import { describeFilters, recallFilters } from '../lib/filters';
+import { describeFilters, recallFilters, rememberFilters, yearFilters } from '../lib/filters';
 
 const PREFETCH_CITATIONS = 10;
 
@@ -45,6 +45,7 @@ const ResultsView = ({ id, live, queryTextHint, seedResult, filtersHint }) => {
     ])
       .then(([result, run, list]) => {
         if (!alive) return;
+        rememberFilters(id, yearFilters(result?.filters));
         const record = list?.queries?.find((q) => q.query_id === id) || null;
         setData({ status: 'ready', result, run, record });
       })
@@ -119,7 +120,7 @@ const ResultsView = ({ id, live, queryTextHint, seedResult, filtersHint }) => {
   const pick = results.findIndex((r) => r.debate_pick === true);
   const preferred = pick >= 0 ? { isTop: pick === 0, title: results[pick].title } : null;
   const hasGraph = citeState.status !== 'unavailable';
-  const apiFilters = filtersHint || recallFilters(id);
+  const apiFilters = yearFilters(result?.filters) || yearFilters(filtersHint) || yearFilters(recallFilters(id));
   const filtersText = describeFilters(apiFilters);
   const outsideYears = apiFilters && (apiFilters.year_from || apiFilters.year_to)
     ? results.filter((r) => isNum(r.year) && ((apiFilters.year_from && r.year < apiFilters.year_from) || (apiFilters.year_to && r.year > apiFilters.year_to))).length
@@ -189,7 +190,7 @@ const ResultsView = ({ id, live, queryTextHint, seedResult, filtersHint }) => {
             </h3>
             {outsideYears > 0 && (
               <p className="body-md" role="note" style={{ margin: 0, padding: '0.6rem 0.8rem', borderLeft: '3px solid var(--secondary)', background: 'var(--surface-container)', borderRadius: '4px' }}>
-                {outsideYears} of {results.length} results fall outside the year filter ({filtersText}). The engine applies the year filter to its keyword search only, so semantic matches from other years can still appear.
+                {outsideYears} of {results.length} results fall outside the year filter ({filtersText}).
               </p>
             )}
             {preferred && !preferred.isTop && (

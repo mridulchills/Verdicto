@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import { formatConfidence, formatSeconds, formatWhen } from '../components/results/format';
 import StateCard from '../components/results/StateCard';
 import Skeleton from '../components/ui/Skeleton';
-import { describeFilters, recallFilters } from '../lib/filters';
+import { describeFilters, recallFilters, yearFilters } from '../lib/filters';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const isRecorded = iso => !!iso && Date.now() - new Date(iso).getTime() > DAY_MS;
@@ -170,7 +170,7 @@ const PastCases = () => {
                         <span style={{ fontSize: '0.75rem', color: 'var(--tertiary)' }}>#{cs.query_id.slice(0, 8)}</span>
                         {recorded && <span className="chip" style={chipStyle('233, 195, 73', 'var(--secondary)')}>Recorded run</span>}
                         <ModeChip debateEnabled={cs.debate_enabled} />
-                        {describeFilters(recallFilters(cs.query_id)) && <span className="chip filter-chip">{describeFilters(recallFilters(cs.query_id))}</span>}
+                        {describeFilters(yearFilters(recallFilters(cs.query_id))) && <span className="chip filter-chip">{describeFilters(yearFilters(recallFilters(cs.query_id)))}</span>}
                       </div>
                     </td>
                     <td data-label="Top precedent" style={{ ...td, maxWidth: '260px', minWidth: '13rem', fontSize: '0.85rem' }}>
