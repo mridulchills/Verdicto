@@ -19,6 +19,7 @@ from app.agents.scheduler import (
     SchedulerAgent,
     _debate_fields,
     _debated_first,
+    _with_debated,
     _order_by_score,
     confidence_from_trace,
 )
@@ -215,6 +216,47 @@ def test_best_pass_after_reweight_still_has_debate_entries() -> None:
     assert [r["debate_rank"] for r in rows[:3]] == [2, 1, 3]
     assert all(r["relevance_argument"] and r["weakness"] for r in rows[:3])
     assert out["agent_trace"]["scheduler"]["details"]["best_pass"] == 2
+
+
+def test_later_pass_that_drops_debated_cases_still_shows_them() -> None:
+    # Debate ran on pass 1 over c1,c2,c3. Pass 2 (best) retrieved only c4,c5.
+    out = run([0.5, 0.9], [["c1", "c2", "c3", "c4", "c5"], ["c4", "c5"]], ["c2", "c1", "c3"])
+    rows = {r["case_id"]: r for r in out["results"]}
+    assert set(rows) == {"c1", "c2", "c3", "c4", "c5"}
+    assert [rows[c]["debate_rank"] for c in ("c2", "c1", "c3")] == [1, 2, 3]
+    # Carried cases keep the score the debating pass gave them; nothing invented.
+    assert rows["c1"]["final_score"] == 0.7 and rows["c3"]["final_score"] == 0.52
+    assert [rows[c]["carried_over"] for c in ("c1", "c2", "c3", "c4", "c5")] == \
+        [True, True, True, False, False]
+    scores = [r["final_score"] for r in out["results"]]
+    assert scores == sorted(scores, reverse=True)
+    det = out["agent_trace"]["scheduler"]["details"]
+    assert det["best_pass"] == 2
+    assert sorted(det["carried_debated_cases"]["case_ids"]) == ["c1", "c2", "c3"]
+    assert det["carried_debated_cases"]["debated_in_pass"] == 1
+
+
+def test_debated_cases_the_best_pass_has_are_not_carried() -> None:
+    out = run([0.5, 0.9], [["c1", "c2", "c3", "c4", "c5"], ["c4", "c5", "c1", "c2", "c3"]],
+              ["c2", "c1", "c3"])
+    assert not any(r["carried_over"] for r in out["results"])
+    assert "carried_debated_cases" not in out["agent_trace"]["scheduler"]["details"]
+
+
+def test_with_debated_keeps_top_k_and_prefers_current_record() -> None:
+    cur = [{"case_id": "c4", "authority_score": 0.9}, {"case_id": "c1", "authority_score": 0.8},
+           {"case_id": "c5", "authority_score": 0.7}]
+    rec = {"c1": {"case_id": "c1", "authority_score": 0.1},
+           "c2": {"case_id": "c2", "authority_score": 0.6}}
+    shown, carried = _with_debated(cur, ["c2", "c1"], rec, 3)
+    assert [c["case_id"] for c in shown] == ["c2", "c1", "c4"] and carried == ["c2"]
+    assert shown[1]["authority_score"] == 0.8          # best pass's own record wins
+    assert _with_debated(cur, [], rec, 2) == (cur[:2], [])
+
+
+def test_evaluator_trace_best_pass_is_the_pass_number() -> None:
+    out = run([0.5, 0.9], [["c1", "c2", "c3", "c4", "c5"]], ["c1", "c2", "c3"])
+    assert out["agent_trace"]["evaluator"]["details"]["best_pass"] == 2
 
 
 def test_debate_entries_carry_titles() -> None:

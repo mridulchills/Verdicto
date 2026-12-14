@@ -63,6 +63,7 @@ class CaseResult(BaseModel):
     # None / False for cases the debate did not cover.
     debate_rank: int | None = None
     debate_pick: bool = False
+    carried_over: bool = False
     matched_issues: list[str] = Field(default_factory=list)
     # Weighter components in [0,1]; None for runs stored before they were recorded.
     score_components: dict[str, float] | None = None
