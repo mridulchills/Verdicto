@@ -137,7 +137,12 @@ def debate_live_from_trace(trace: dict[str, Any] | None) -> list[dict[str, Any]]
 
 
 def stage_detail_from_trace(trace: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Progress inside the debate stage while it runs; None otherwise."""
+    """Progress inside the debate or controller stage while it runs; None otherwise."""
+    ctrl = (trace or {}).get("controller") or {}
+    if ctrl.get("status") == "in_progress":
+        details = ctrl.get("details") or {}
+        return {"stage": "controller", "iteration": details.get("iteration"),
+                "options": details.get("options") or []}
     debate = (trace or {}).get("debate") or {}
     if debate.get("status") != "in_progress":
         return None
