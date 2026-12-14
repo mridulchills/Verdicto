@@ -1,17 +1,11 @@
-/** Search filters chosen on New Case. The API does not echo them back, so they travel in navigation state
- *  and are remembered per run id (localStorage) so Progress and Results can show them after a reload. */
+/** Search filters chosen on New Case (a year range). The API echoes them on GET /query/{id}; navigation state and a
+ *  per-run localStorage copy are fallbacks for runs where the echo is null. Domain is not a filter: the cases table has no domain column. */
 export const YEAR_MIN = 2016;
 export const YEAR_MAX = 2024;
 
-// Domains the query planner can emit (Backend/app/agents/query_planner.py).
-export const DOMAINS = [
-  'constitutional', 'civil', 'criminal', 'tax', 'labour', 'commercial', 'environmental',
-  'family', 'property', 'arbitration', 'administrative',
-];
+export const NO_FILTERS = { yearFrom: YEAR_MIN, yearTo: YEAR_MAX };
 
-export const NO_FILTERS = { yearFrom: YEAR_MIN, yearTo: YEAR_MAX, domain: '' };
-
-export const isFiltered = (f) => !!f && (f.yearFrom > YEAR_MIN || f.yearTo < YEAR_MAX || !!f.domain);
+export const isFiltered = (f) => !!f && (f.yearFrom > YEAR_MIN || f.yearTo < YEAR_MAX);
 
 /** UI state -> the API's QueryFilters body. Only non-default values are sent. */
 export function toApiFilters(f) {
@@ -19,8 +13,16 @@ export function toApiFilters(f) {
   if (!f) return out;
   if (f.yearFrom > YEAR_MIN) out.year_from = f.yearFrom;
   if (f.yearTo < YEAR_MAX) out.year_to = f.yearTo;
-  if (f.domain) out.domain = f.domain;
   return out;
+}
+
+/** An echoed or stored filters object -> only the year range, or null when none is set. */
+export function yearFilters(api) {
+  if (!api || typeof api !== 'object') return null;
+  const out = {};
+  if (api.year_from) out.year_from = api.year_from;
+  if (api.year_to) out.year_to = api.year_to;
+  return Object.keys(out).length ? out : null;
 }
 
 /** API filters -> short readable text, or '' when none. */
@@ -28,7 +30,6 @@ export function describeFilters(api) {
   if (!api) return '';
   const parts = [];
   if (api.year_from || api.year_to) parts.push(`${api.year_from || YEAR_MIN}–${api.year_to || YEAR_MAX}`);
-  if (api.domain) parts.push(`${api.domain} law`);
   return parts.join(' · ');
 }
 
