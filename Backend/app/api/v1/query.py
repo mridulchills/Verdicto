@@ -14,7 +14,7 @@ from app.agents.scheduler import SchedulerAgent, confidence_from_trace
 from app.core.database import get_db, async_session_factory
 from app.core.exceptions import AgentError, VerdictoError
 from app.models.case import QueryRecord
-from app.models.query import (ErrorResponse, QueryRequest, QueryResponse, QueryStatusResponse, QueryListItem, QueryListResponse)
+from app.models.query import (ErrorResponse, QueryFilters, QueryRequest, QueryResponse, QueryStatusResponse, QueryListItem, QueryListResponse)
 from sqlalchemy import select
 
 logger = structlog.get_logger()
@@ -127,7 +127,19 @@ async def get_query(query_id: str, db: AsyncSession = Depends(get_db)) -> QueryR
         results=results_data,
         agent_trace=trace_data,
         confidence=confidence_from_trace(trace_data),
+        filters=filters_from_record(record.filters),
     )
+
+
+def filters_from_record(raw: str | None) -> QueryFilters | None:
+    """The stored request filters; None for old records or unreadable JSON."""
+    data = _loads(raw)
+    if not isinstance(data, dict):
+        return None
+    try:
+        return QueryFilters(**data)
+    except (TypeError, ValueError):
+        return None
 
 
 def debate_live_from_trace(trace: dict[str, Any] | None) -> list[dict[str, Any]]:

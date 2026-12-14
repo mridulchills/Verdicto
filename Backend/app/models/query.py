@@ -130,6 +130,8 @@ class QueryResponse(BaseModel):
     results: list[CaseResult] = Field(default_factory=list)
     agent_trace: AgentTrace = Field(default_factory=AgentTrace)
     confidence: Confidence | None = None
+    # The filters the query was submitted with, so any browser can show them.
+    filters: QueryFilters | None = None
 
 
 class QueryStatusResponse(BaseModel):
