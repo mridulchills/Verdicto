@@ -214,9 +214,9 @@ function buildReportHtml(result, opts = {}) {
     ? `<h3 class="sub-h">Confidence loop (${passRows.length} pass${passRows.length === 1 ? '' : 'es'})</h3><table><tr><th>Pass</th><th>Action</th><th>Reason</th><th>Confidence</th><th></th></tr>${passRows
         .map(
           (r) =>
-            `<tr><td>${esc(r.n)}</td><td>${esc(loopActionLabel(r.action))}</td><td>${esc(r.reason || '')}${r.skipped
+            `<tr><td>${esc(r.n)}</td><td>${esc(loopActionLabel(r.action))}</td><td>${esc(r.decision?.by === 'llm' ? '' : (r.reason || ''))}${r.skipped
               .map((x) => `<br><i>Skipped ${esc(x.label)}${x.reason ? `: ${esc(x.reason)}` : ''}</i>`)
-              .join('')}${[r.decision, r.stop].filter(Boolean).map((d) => `<br><i>${esc(d.badge)}: ${esc(d.by === 'llm' ? 'AI controller chose' : 'Rule chose')} ${esc(d.chose)}${d.reason ? ` &mdash; &ldquo;${esc(d.reason)}&rdquo;` : ''}${d.ruleWould ? ` (rule would have: ${esc(d.ruleWould)})` : ''}</i>`).join('')}</td><td>${fmt2(r.confidence) ?? '&mdash;'}${r.delta != null ? ` (${esc(signedDelta(r.delta))})` : ''}</td><td>${r.kept ? 'kept' : ''}</td></tr>`,
+              .join('')}${[r.decision, r.stop].filter(Boolean).map((d) => `<br><i>${esc(d.badge)}: ${esc(d.chose)}${d.reason ? ` &mdash; &ldquo;${esc(d.reason)}&rdquo;` : ''}${d.ruleWould ? ` (rule would have: ${esc(d.ruleWould)})` : ''}</i>`).join('')}</td><td>${fmt2(r.confidence) ?? '&mdash;'}${r.delta != null ? ` (${esc(signedDelta(r.delta))})` : ''}</td><td>${r.kept ? 'kept' : ''}</td></tr>`,
         )
         .join('')}</table>${passStop ? `<p class="muted">${esc(passStop)}</p>` : ''}`
     : '';

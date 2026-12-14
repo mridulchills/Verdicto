@@ -3,7 +3,7 @@
  * Shared by the Progress page, the Results confidence panel and the printable report.
  * Everything reads the API defensively: a missing field gives null, never an invented value.
  */
-import { DEFAULT_THRESHOLD, isNum } from './format';
+import { DEFAULT_THRESHOLD, isNum, plainReason } from './format';
 
 const ACTION_WORDS = {
   initial: 'Initial run',
@@ -70,14 +70,16 @@ const decisionWord = (a) => DECISION_WORDS[a] || (a ? String(a) : null);
  * rule_choice, controller_latency_ms). Null when the run predates them or on the first pass.
  * `action` is what was chosen ('stop' for the closing decision).
  */
-export function normalizeDecision(src, action) {
+export function normalizeDecision(src, action, controllerMode = null) {
   if (!src || (src.decided_by !== 'llm' && src.decided_by !== 'rule')) return null;
   const ai = src.decided_by === 'llm';
   const rule = src.rule_choice ? String(src.rule_choice) : null;
-  const reason = src.controller_reason ? String(src.controller_reason) : null;
+  // The model often writes internal signal names (channel_agreement); show them as plain words.
+  const reason = src.controller_reason ? plainReason(src.controller_reason) : null;
   return {
     by: src.decided_by,
-    badge: ai ? 'AI decision' : 'Rule fallback',
+    // "Fallback" only when the AI controller was in charge and the rule took over. Fast runs use the rule by design.
+    badge: ai ? 'AI decision' : (controllerMode === 'llm' ? 'Rule fallback' : 'Rule decision'),
     chose: decisionWord(action),
     reason,
     ruleWould: ai && rule && action && rule !== action ? decisionWord(rule) : null,
@@ -86,10 +88,10 @@ export function normalizeDecision(src, action) {
 }
 
 /** The closing decision (stop) recorded on the last pass, or null. */
-export function stopDecision(entry) {
+export function stopDecision(entry, controllerMode = null) {
   const sd = entry?.stop_decision;
   if (!sd) return null;
-  const d = normalizeDecision({ ...sd, controller_reason: sd.controller_reason || sd.reason }, 'stop');
+  const d = normalizeDecision({ ...sd, controller_reason: sd.controller_reason || sd.reason }, 'stop', controllerMode);
   return d;
 }
 
@@ -97,7 +99,7 @@ export function stopDecision(entry) {
  * One row per pass: { n, action, reason, confidence, delta, skipped, kept }.
  * `history` is the scheduler's iteration_history; `trajectory` is the fallback list of confidences.
  */
-export function buildPasses({ history, trajectory, bestPass } = {}) {
+export function buildPasses({ history, trajectory, bestPass, controllerMode } = {}) {
   const hist = Array.isArray(history) ? history : [];
   const traj = Array.isArray(trajectory) ? trajectory.filter(isNum) : [];
   const count = Math.max(hist.length, traj.length);
@@ -113,8 +115,8 @@ export function buildPasses({ history, trajectory, bestPass } = {}) {
       confidence,
       delta: i > 0 && isNum(confidence) && isNum(prev) ? confidence - prev : null,
       skipped: normalizeSkipped(h),
-      decision: i > 0 ? normalizeDecision(h, h?.action) : null,
-      stop: i === count - 1 ? stopDecision(h) : null,
+      decision: i > 0 ? normalizeDecision(h, h?.action, controllerMode) : null,
+      stop: i === count - 1 ? stopDecision(h, controllerMode) : null,
       kept: isNum(bestPass) && bestPass === (isNum(h?.iteration) ? h.iteration : i + 1),
     });
   }

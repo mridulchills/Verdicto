@@ -348,6 +348,9 @@ const ProgressDashboard = () => {
   const typicalRunLabel = debateOn === false ? null : `typical full run: ${RUN_ESTIMATE.full}`;
   const estimateText = debateOn === false ? RUN_ESTIMATE.fast : (debateOn === true ? RUN_ESTIMATE.full : '-');
 
+  // Fast runs use the fixed rule by design; Full runs use the AI controller. The trace confirms which.
+  const traceController = liveTrace.scheduler?.details?.controller_mode;
+  const controllerMode = traceController === 'rule' || traceController === 'llm' ? traceController : (debateOn === false ? 'rule' : 'llm');
   const finalConf = apiResult?.confidence && typeof apiResult.confidence.value === 'number' ? apiResult.confidence : null;
   const liveConf = liveTrace.evaluator?.details?.confidence;
   const confValue = finalConf ? finalConf.value : (typeof liveConf === 'number' ? liveConf : null);
@@ -474,12 +477,12 @@ const ProgressDashboard = () => {
             Search filters <span className="chip filter-chip">{filtersText}</span>
           </div>
         )}
-        <div role="tablist" aria-label="Run detail" className="scroll-x" style={{ display: 'flex', gap: '1rem', borderBottom: '1px solid var(--outline-variant-ghost)', position: 'relative', zIndex: 10 }}>
+        <div role="tablist" aria-label="Run detail" className="scroll-x" style={{ display: 'flex', gap: '0.4rem', borderBottom: '1px solid var(--outline-variant-ghost)', position: 'relative', zIndex: 10 }}>
           {[{ label: 'Execution Logs', key: 'logs' }, { label: 'Live Debate', key: 'debate' }, { label: 'Metadata Vectors', key: 'vectors' }].map((tab) => {
             const isActive = centerTab === tab.key;
             return (
               <button type="button" role="tab" aria-selected={isActive} key={tab.key} onClick={() => setCenterTab(tab.key)} style={{ background: 'none', border: 'none', borderRadius: 0, whiteSpace: 'nowrap', fontFamily: 'inherit', 
-                padding: '0.75rem 1rem', fontSize: '0.875rem',
+                padding: '0.75rem 0.55rem', fontSize: '0.875rem',
                 color: isActive ? agents[currentAgentTag].color : 'var(--on-surface-variant)',
                 borderBottom: isActive ? `2px solid ${agents[currentAgentTag].color}` : '2px solid transparent',
                 cursor: 'pointer', fontWeight: isActive ? 600 : 400,
@@ -638,7 +641,7 @@ const ProgressDashboard = () => {
             <RefreshCw size={16} className={!isFinished ? "spin-slow" : ""} style={{ color: 'var(--secondary)' }}/>
           </div>
           <div style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', marginBottom: '0.9rem', lineHeight: 1.5 }}>
-            Target {loopThreshold.toFixed(2)}. When confidence falls short, an AI controller (with a rule fallback) picks the one agent to re-run.
+            Target {loopThreshold.toFixed(2)}. When confidence falls short, {controllerMode === 'rule' ? 'a fixed rule' : 'an AI controller (with a rule fallback)'} picks the one agent to re-run.
           </div>
           {loopRows.length === 0 ? (
             <div style={{ fontSize: '0.8rem', color: 'var(--on-surface-variant)' }}>

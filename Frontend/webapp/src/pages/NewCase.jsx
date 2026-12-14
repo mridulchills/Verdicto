@@ -34,6 +34,26 @@ const NewCasePage = () => {
   const [filtersOpen, setFiltersOpen] = useState(false);
   
   const fileInputRef = useRef(null);
+  const dialogRef = useRef(null);
+  const openerRef = useRef(null);
+
+  // Upload dialog: move focus in on open, keep Tab inside it, give focus back on close.
+  useEffect(() => {
+    if (!modalOpen) return undefined;
+    openerRef.current = document.activeElement;
+    const first = dialogRef.current?.querySelector('button, [tabindex="0"]');
+    (first || dialogRef.current)?.focus();
+    return () => { openerRef.current?.focus?.(); };
+  }, [modalOpen]);
+  const trapTab = (e) => {
+    if (e.key !== 'Tab' || !dialogRef.current) return;
+    const items = [...dialogRef.current.querySelectorAll('button:not([disabled]), [tabindex="0"]')];
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !dialogRef.current.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
 
   const handleFileChange = async (e) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -45,6 +65,7 @@ const NewCasePage = () => {
       }));
       setFiles([...files, ...newFiles]);
       setUploadStatus('scanning');
+      setSubmitError(null);
       
       // Real file reading and extraction using backend endpoint
       try {
@@ -56,7 +77,9 @@ const NewCasePage = () => {
         }
       } catch (err) {
         console.error("Extraction error:", err);
-        setUploadStatus('idle');
+        // A file that could not be read must not stay listed as "Successfully Extracted".
+        setFiles(files);
+        setUploadStatus(files.length > 0 ? 'complete' : 'idle');
         setSubmitError(err.message || "Failed to extract text from document");
       }
     }
@@ -117,13 +140,14 @@ const NewCasePage = () => {
     <div className="nc-wrap" style={{ display: 'flex', gap: '2rem', height: '100%' }}>
       {/* Upload Modal Overlay */}
       {modalOpen && (
-        <div role="dialog" aria-modal="true" aria-label="Upload case files" onClick={(e) => { if (e.target === e.currentTarget) setModalOpen(false); }} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(11, 19, 38, 0.8)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+        <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Upload case files" onKeyDown={trapTab} onClick={(e) => { if (e.target === e.currentTarget) setModalOpen(false); }} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(11, 19, 38, 0.8)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
           <div className="insight-card" style={{ width: 'min(600px, 92vw)', maxHeight: '90vh', overflowY: 'auto', backgroundColor: 'var(--surface-container-high)', border: '1px solid var(--outline-variant-ghost)', padding: '2rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
                <h3 className="newsreader" style={{ fontSize: '1.5rem' }}>Upload Case Files</h3>
                <button className="icon-btn" style={{ border: 'none' }} aria-label="Close upload dialog" onClick={() => setModalOpen(false)}>&times;</button>
             </div>
             
+ {submitError && <p style={{ color: 'var(--error)', fontSize: '0.85rem', margin: '0 0 1rem' }}>{submitError}</p>}
             <input 
                type="file" 
                multiple 
@@ -190,7 +214,7 @@ const NewCasePage = () => {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1rem 1.5rem', borderBottom: '1px solid var(--surface-container-high)', backgroundColor: 'var(--surface-container-low)' }}>
              <span style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', fontWeight: 700, letterSpacing: '0.05em' }}>CASE INPUT WORKSPACE</span>
              <button className="btn-secondary" style={{ padding: '0.5rem 1rem', display: 'flex', alignItems: 'center', gap: '8px' }} onClick={() => setModalOpen(true)}>
-               <Upload size={14}/> {files.length > 0 ? `Manage ${files.length} Files` : 'Upload Documents'}
+               <Upload size={14}/> {files.length > 0 ? `Manage ${files.length} ${files.length === 1 ? 'File' : 'Files'}` : 'Upload Documents'}
              </button>
           </div>
           
@@ -266,7 +290,7 @@ const NewCasePage = () => {
             <p style={{ fontSize: '0.75rem', color: 'var(--on-surface-variant)', margin: 0, lineHeight: 1.5 }}>
               {mode === 'full'
                 ? 'Runs every step, including the language-model debate on the top precedents and an AI controller that re-checks weak results.'
-                : 'Skips the debate stage and returns ranked precedents quickly. The debate view will be empty.'}
+                : 'Skips the debate stage and returns ranked precedents quickly. A fixed rule, not the AI controller, re-checks weak results. The debate view will be empty.'}
             </p>
           </div>
 
